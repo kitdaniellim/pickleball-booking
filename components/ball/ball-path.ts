@@ -1,23 +1,40 @@
 /**
- * Scroll-driven pickleball trajectory.
+ * Scroll-driven pickleball choreography.
  *
- * The ball lives in PAGE coordinates (floors are DOM anchors, so they never move relative to content).
- * We simulate it once per layout in time (gravity, vertical + horizontal drag, restitution with an
- * impact-speed fall-off, a short ground contact with squash), then pair the sim clock with a camera
- * S(t): the scroll offset that keeps the ball on screen. S(t) is piecewise linear between the
- * moments the ball touches each floor, so progress p = S / scrollMax maps 1:1 to sim time and the
- * whole scene is a pure function of p (scrubbing backwards is exact).
+ * Everything is a PURE function of window.scrollY (page px): scrubbing backwards is exact.
+ * The ball lives in page coordinates and moves through a list of "beats":
  *
- * Ball motion therefore follows real time: it accelerates on falls, hangs at apexes, and the
- * contact squash occupies a few pixels of scroll.
+ *   hero serve  ->  beat 1  ->  beat 2  ->  ...  ->  finale (button)
+ *
+ * Each beat owns a scroll range:
+ *   [ landing contact + settle hops ]  [ REST: ball sits on the surface and scrolls with it ]
+ *   [ push-off squash ]  [ one big arc to the next surface ]
+ *
+ * The rest range is the "dwell": the section is read while the ball is calm. The arc is a true
+ * parabola (lift above the chord between the two surfaces), linear in scroll, so it hangs at the
+ * apex and falls fast. Beats that sit closer than MIN_GAP to the previous one are skipped so the
+ * ball does not chain-bounce through short sections.
  */
 
-export interface Anchor {
-  /** page-space left/right bounds the ball may land within */
+export interface Surface {
+  /** page-space left/right bounds of the surface */
   x0: number;
   x1: number;
-  /** page-space Y of the floor surface (top edge of the element) */
+  /** page-space Y of the surface (top edge of the element) */
   y: number;
+  /** dark surface: scuff marks render light */
+  dark: boolean;
+}
+
+export interface Candidate extends Surface {
+  /** landing and rest x (already picked clear of text) */
+  x: number;
+}
+
+export interface FinalSpot extends Surface {
+  /** the ball strikes the button here, then hops to xRest */
+  xLand: number;
+  xRest: number;
 }
 
 export interface PathInput {
@@ -25,493 +42,580 @@ export interface PathInput {
   vh: number;
   /** scrollHeight of the document */
   docH: number;
-  anchors: Anchor[];
-  /** resting place (final CTA): a floor plus the x the ball should end on */
-  rest: Anchor & { x: number };
-  /** pivot (the paddle's grip) in page space */
-  paddle: { x: number; y: number };
+  candidates: Candidate[];
+  final: FinalSpot | null;
+  /** serve: grip x (page) and the baseline the ball is served from */
+  paddleX: number;
+  floor: Surface;
 }
 
 export interface BallState {
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  /** accumulated roll in radians */
+  /** depth scale (ball comes toward the viewer at the apex) */
+  scale: number;
   spin: number;
-  /** 0..1 squash along (nx, ny) while touching something */
+  /** 0..1 compression along (nx, ny) */
   squash: number;
   nx: number;
   ny: number;
-  /** floor the ball is currently heading to / resting on (page Y) */
-  floorY: number;
-  /** seconds since the last impact */
-  since: number;
+  /** 0..~0.3 stretch along `sAng` */
+  stretch: number;
+  sAng: number;
+  /** screen speed in px per scroll px (for trail) */
+  speed: number;
+  flight: boolean;
+  /** ball is calm: the stage may animate a breathing idle */
+  rest: boolean;
+  surf: Surface;
   impX: number;
   impY: number;
-  /** 0..1 strength of the last impact */
   impPow: number;
-  /** paddle swing angle, radians (0 = pointing right, clockwise positive) */
-  paddle: number;
-  /** camera offset the ball was simulated with, page px */
-  scroll: number;
-  /** 0..1 */
-  p: number;
+  /** scroll px since the last impact */
+  impSince: number;
+  /** 0 = paddle strike, 1 = surface */
+  impKind: number;
+  impAng: number;
+  /** paddle angle (rad, 0 = handle down / face up, clockwise positive) and yaw about its long axis */
+  th: number;
+  yaw: number;
+  ghost: [number, number, number];
+  ghostA: [number, number, number];
+  /** finale: 1 at the strike, springs back through 0 (negative = overshoot) */
+  press: number;
+  /** finale: optic glow pulse 0..1 */
+  glow: number;
 }
 
-export interface PaddleGeom {
-  /** px per unit of ball radius scale */
-  scale: number;
-  handle: number;
-  head: number;
-  thick: number;
+export interface BeatInfo {
+  y: number;
+  /** scroll where the ball lands, is settled, and launches again */
+  land: number;
+  settled: number;
+  launch: number;
+  x: number;
 }
 
 export interface BallPath {
   radius: number;
+  /** px per inch of paddle */
+  inch: number;
   scrollMax: number;
-  paddle: { x: number; y: number; geom: PaddleGeom };
-  /** table duration in seconds */
-  duration: number;
-  sample(p: number, out: BallState): BallState;
-  /** debug: min/max of the ball's on-screen centre Y (px) over the whole path */
+  pivot: { x: number; y: number };
+  sample(s: number, out: BallState): BallState;
+  beats: BeatInfo[];
+  serve: { hit: number; launch: number };
+  /** debug: lowest/highest on-screen centre Y of the ball after the serve */
   screenRange: { min: number; max: number };
-  /** debug: first/last bounce counts */
-  bounces: number;
 }
-
-const DT = 1 / 240;
-
-const G_FACTOR = 3.2; // g = 3.2 * vh  (812 -> ~2600 px/s^2)
-const K_Y = 0.55; // vertical drag, 1/s
-const K_X = 0.4; // horizontal drag, 1/s
-const E0 = 0.72; // restitution
-const CONTACT = 0.075; // seconds the ball spends squashed on a floor
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const easeOut = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const smooth = (t: number) => {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+};
+const easeOut3 = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
 const easeIn = (t: number) => Math.pow(clamp(t, 0, 1), 2.2);
 
-interface Part {
-  t0: number;
-  t1: number;
-  /** returns state at absolute time t (within [t0, t1]) */
-  at: (t: number) => Partial<RawState>;
+/** horizontal progress of an arc: most of the sideways travel is spent while the ball climbs */
+const ex = (u: number) => 1 - Math.pow(1 - Math.min(1, u / 0.8), 2.4);
+const EX_D0 = 2.4 / 0.8;
+
+/** shared scale for contact squash vs. centre drop (ball bottom stays pinned to the surface) */
+export const SQUASH_K = 0.34;
+
+interface Seg {
+  s0: number;
+  s1: number;
+  at: (s: number, o: BallState) => void;
 }
-interface RawState {
+interface Imp {
+  s: number;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  omega: number;
-  squash: number;
-  nx: number;
-  ny: number;
-  floorY: number;
+  pow: number;
+  kind: number;
+  ang: number;
+}
+interface Sched {
+  y: number;
+  land: number;
+  settled: number;
+  launch: number;
+  wset: number;
+  fin: boolean;
 }
 
-export function buildBallPath(input: PathInput): BallPath {
-  const { vw, vh } = input;
-  const r = clamp(vw * 0.04, 14, 21);
-  const g = G_FACTOR * vh;
-  const scrollMax = Math.max(1, input.docH - vh);
-  const sc = r / 15; // paddle scale
-  const geom: PaddleGeom = { scale: sc, handle: 54 * sc, head: 118 * sc, thick: 22 * sc };
+export function buildBallPath(inp: PathInput): BallPath {
+  const { vw, vh } = inp;
+  const scrollMax = Math.max(1, inp.docH - vh);
+  const inch = clamp(vw * 0.0105, 10.4, 15.2);
+  const r = 1.55 * inch;
+  const topMin = Math.max(96 + r, vh * 0.11);
 
-  // --- closed-form vertical flight with linear drag (y down, v0 negative = up) ---
-  const gk = g / K_Y;
-  const yAt = (y0: number, v0: number, tau: number) => y0 + gk * tau + (v0 - gk) * (1 - Math.exp(-K_Y * tau)) / K_Y;
-  const vAt = (v0: number, tau: number) => gk + (v0 - gk) * Math.exp(-K_Y * tau);
-  /** time until the ball, launched from y0 with v0, comes back down to yL (the second root). */
-  const solveT = (y0: number, v0: number, yL: number) => {
-    let lo = v0 < 0 ? Math.log((gk - v0) / gk) / K_Y : 0; // apex
-    let hi = lo + 0.05;
-    while (yAt(y0, v0, hi) < yL && hi < 20) hi *= 1.6;
-    for (let i = 0; i < 60; i++) {
-      const mid = (lo + hi) / 2;
-      if (yAt(y0, v0, mid) < yL) lo = mid;
-      else hi = mid;
-    }
-    return (lo + hi) / 2;
-  };
-  /** launch vy that reaches yL after exactly T */
-  const v0ForT = (y0: number, yL: number, T: number) =>
-    ((yL - y0 - gk * T) * K_Y) / (1 - Math.exp(-K_Y * T)) + gk;
-  const xAt = (x0: number, vx0: number, tau: number) => x0 + (vx0 * (1 - Math.exp(-K_X * tau))) / K_X;
-  const vxFor = (dx: number, T: number) => (dx * K_X) / (1 - Math.exp(-K_X * T));
+  const SIN = 0.58 * vh; // floor's screen Y when the ball has settled
+  const WSET = 0.26 * vh;
+  const WFIN = 0.3 * vh;
+  const WPUSH = 0.035 * vh;
+  const ARC_MIN = 0.42 * vh;
+  const ARC_PREF = 0.5 * vh;
+  const DW_MIN = 0.03 * vh;
+  const DW_MAX = 0.44 * vh;
+  const MIN_GAP = 0.75 * vh;
+  const sHit = 0.17 * vh;
+  const cp = 0.04 * vh;
+  const follow = 0.24 * vh;
+  const launch0 = sHit + cp;
 
-  // ---------- floors ----------
-  const hit = { x: 0, y: 0 };
-  const Lc = geom.handle + geom.head / 2;
-  const pivot = { x: Math.max(input.paddle.x, Lc + 56), y: input.paddle.y };
-
-  let anchors = input.anchors
-    .filter((a) => a.y > pivot.y + 40 && a.y < input.rest.y - vh * 0.22)
-    .sort((a, b) => a.y - b.y || a.x0 - b.x0);
-  const restFloor = input.rest;
-  if (anchors.length === 0) anchors = [{ x0: 0, x1: vw, y: Math.min(restFloor.y - vh * 0.5, pivot.y + vh * 0.5) }];
-
-  // landing x per anchor: zig-zag across the viewport, clamped to what the element allows
-  const padX = r + 6;
-  const targets = anchors.map((a, i) => {
-    const f = (i % 2 === 0 ? 0.72 : 0.27) + Math.sin(i * 2.1) * 0.05;
-    const lo = a.x0 + padX;
-    const hi = a.x1 - padX;
-    return hi <= lo ? (a.x0 + a.x1) / 2 : clamp(f * vw, lo, hi);
-  });
-
-  const parts: Part[] = [];
-  const keys: Array<[number, number]> = [[0, 0]]; // [t, scroll]
-  const bounces: Array<{ t: number; x: number; y: number; pow: number }> = [];
-
-  // ---------- paddle & toss ----------
-  const Tt = 0.5; // toss duration
-  const Tcp = 0.06; // contact with the paddle
-  const firstFloor = anchors[0].y - r;
-  const xFirst = targets[0];
-  const T0 = clamp(0.62 + (firstFloor - pivot.y) / vh * 0.5, 0.55, 1.05); // serve flight time
-
-  // fixed point: paddle angle depends on launch direction, launch on hit point
-  let thetaHit = -1.2;
-  let nrm = { x: Math.cos(thetaHit + Math.PI / 2), y: Math.sin(thetaHit + Math.PI / 2) };
-  const launch = { vx: 300, vy: -200 };
-  const gap = (sc * geom.thick) / 2 + r * 0.98;
-  for (let it = 0; it < 6; it++) {
-    nrm = { x: -Math.sin(thetaHit), y: Math.cos(thetaHit) };
-    hit.x = pivot.x + Lc * Math.cos(thetaHit) + nrm.x * gap;
-    hit.y = pivot.y + Lc * Math.sin(thetaHit) + nrm.y * gap;
-    launch.vx = vxFor(xFirst - hit.x, T0);
-    launch.vy = v0ForT(hit.y, firstFloor, T0);
-    const phi = Math.atan2(launch.vy, launch.vx);
-    thetaHit = clamp(phi - Math.PI / 2, -1.9, -0.25);
+  // ---------- pick beats ----------
+  const surfs: Array<Candidate & { fin: boolean; xRest: number }> = [];
+  for (const c of [...inp.candidates].sort((a, b) => a.y - b.y)) {
+    const prevY = surfs.length ? surfs[surfs.length - 1].y : -Infinity;
+    if (c.y - prevY >= MIN_GAP) surfs.push({ ...c, fin: false, xRest: c.x });
   }
-  const thetaBack = thetaHit - 1.05;
-  const thetaRest = thetaBack + 0.12;
-  const thetaFollow = thetaHit + 1.15;
-  const paddleAt = (t: number) => {
-    if (t < Tt - 0.26) return lerp(thetaRest, thetaBack, easeOut(t / 0.3));
-    if (t < Tt) return lerp(thetaBack, thetaHit, easeIn((t - (Tt - 0.26)) / 0.26));
-    return lerp(thetaHit, thetaFollow, easeOut((t - Tt) / 0.4));
+  const fin = inp.final;
+  if (fin) {
+    while (surfs.length && fin.y - surfs[surfs.length - 1].y < MIN_GAP) surfs.pop();
+    surfs.push({ x0: fin.x0, x1: fin.x1, y: fin.y, dark: fin.dark, x: fin.xLand, xRest: fin.xRest, fin: true });
+  }
+  if (!surfs.length) surfs.push({ x0: 0, x1: vw, y: inp.floor.y + vh, dark: false, x: vw * 0.8, xRest: vw * 0.8, fin: true });
+
+  // ---------- schedule ----------
+  const schedule = (list: typeof surfs): Sched[] | null => {
+    const out: Sched[] = [];
+    for (let k = 0; k < list.length; k++) {
+      const isFin = list[k].fin && k === list.length - 1;
+      const wset = isFin ? WFIN : WSET;
+      const prevMin = k === 0 ? launch0 : out[k - 1].settled + DW_MIN;
+      const pref = isFin ? scrollMax - WFIN : list[k].y - SIN - wset;
+      const land = Math.max(pref, prevMin + ARC_MIN);
+      if (land + wset > scrollMax + 1) return null;
+      const settled = land + wset;
+      if (k > 0) {
+        const pa = out[k - 1].settled;
+        out[k - 1].launch = clamp(land - ARC_PREF, pa + DW_MIN, Math.min(pa + DW_MAX, land - ARC_MIN));
+      }
+      out.push({ y: list[k].y, land, settled, launch: k === 0 ? launch0 : 0, wset, fin: isFin });
+    }
+    out[out.length - 1].launch = Infinity;
+    return out;
+  };
+  let sched = schedule(surfs);
+  while (!sched && surfs.length > 1) {
+    surfs.splice(surfs.length - 2, 1);
+    sched = schedule(surfs);
+  }
+  if (!sched) {
+    // degenerate page: one arc, landing as late as allowed
+    const wset = Math.min(WFIN, scrollMax * 0.2);
+    const land = Math.max(launch0 + 10, scrollMax - wset);
+    sched = [{ y: surfs[surfs.length - 1].y, land, settled: scrollMax, launch: Infinity, wset, fin: true }];
+  }
+  const S = sched;
+  const n = S.length;
+
+  // ---------- paddle & serve ----------
+  const Lc = 9.0 * inch; // grip -> strike point
+  const Lt = 14.5 * inch; // grip -> face tip
+  const px = inp.paddleX;
+  const target0 = { x: surfs[0].x, y: surfs[0].y - r };
+
+  const makeSwing = (thHit: number) => {
+    const back = thHit - 0.95;
+    const wind = back - 0.12;
+    const fol = thHit + 1.25;
+    const sWind = 0.4 * sHit;
+    const th = (s: number) => {
+      if (s <= 0) return back;
+      if (s < sWind) return lerp(back, wind, smooth(s / sWind));
+      if (s < sHit) return lerp(wind, thHit, easeIn((s - sWind) / (sHit - sWind)));
+      return lerp(thHit, fol, easeOut3((s - sHit) / follow));
+    };
+    const yaw = (s: number) => {
+      if (s <= 0) return 0.35;
+      if (s < sWind) return lerp(0.35, 0.9, smooth(s / sWind));
+      if (s < sHit) return lerp(0.9, 0, easeIn((s - sWind) / (sHit - sWind)));
+      return lerp(0, 0.42, easeOut3((s - sHit) / follow));
+    };
+    return { th, yaw, back };
   };
 
-  // toss: starts below the hit point, rises, falls back onto it exactly at Tt
-  const tossStart = { x: hit.x - 26 * sc, y: hit.y + 70 * sc };
-  const tossV0 = v0ForT(tossStart.y, hit.y, Tt);
-  const tossVx = vxFor(hit.x - tossStart.x, Tt);
-  parts.push({
-    t0: 0,
-    t1: Tt,
-    at: (t) => ({
-      x: xAt(tossStart.x, tossVx, t),
-      y: yAt(tossStart.y, tossV0, t),
-      vx: tossVx * Math.exp(-K_X * t),
-      vy: vAt(tossV0, t),
-      omega: 1.5,
-      floorY: anchors[0].y,
-    }),
-  });
+  interface Arc {
+    sa: number;
+    sb: number;
+    xA: number;
+    yA: number;
+    xB: number;
+    yB: number;
+    H: number;
+    /** sweep sideways only at the very end (finale: comes in low from the gutter, clear of the heading) */
+    late?: boolean;
+  }
+  const arcPos = (a: Arc, s: number) => {
+    const t = clamp((s - a.sa) / (a.sb - a.sa), 0, 1);
+    return {
+      t,
+      x: a.xA + (a.xB - a.xA) * (a.late ? Math.pow(t, 5) : ex(t)),
+      y: a.yA + (a.yB - a.yA) * t - 4 * a.H * t * (1 - t),
+    };
+  };
+  const makeArc = (xA: number, yA: number, sa: number, xB: number, yB: number, sb: number, late = false): Arc => {
+    const W = sb - sa;
+    let H = clamp(W * 0.5, 0.08 * vh, 0.3 * vh);
+    const arc: Arc = { sa, sb, xA, yA, xB, yB, H, late };
+    for (let i = 0; i < 16; i++) {
+      let minScreen = Infinity;
+      for (let j = 1; j <= 24; j++) {
+        const p = arcPos(arc, sa + (W * j) / 24);
+        minScreen = Math.min(minScreen, p.y - (sa + (W * j) / 24));
+      }
+      if (minScreen >= topMin || H < 0.04 * vh) break;
+      H *= 0.88;
+      arc.H = H;
+    }
+    return arc;
+  };
 
-  // paddle contact (ball squashed against the face), then launch
-  const tHit = Tt;
-  const sPaddle = 0.2;
-  parts.push({
-    t0: tHit,
-    t1: tHit + Tcp,
-    at: (t) => {
-      const u = (t - tHit) / Tcp;
-      const s = sPaddle * Math.sin(Math.PI * u);
-      return {
-        x: hit.x - nrm.x * s * r * 0.6,
-        y: hit.y - nrm.y * s * r * 0.6,
-        vx: 0,
-        vy: 0,
-        omega: 4 + u * 10,
-        squash: s / 0.3,
-        nx: nrm.x,
-        ny: nrm.y,
-        floorY: anchors[0].y,
-      };
+  // pivot height: the ready pose (tip down-left) must clear the baseline
+  let thetaHit = -1.0;
+  let swing = makeSwing(thetaHit);
+  let py = inp.floor.y - 10 - 0.9 * inch;
+  const pivotFor = (th: number) => {
+    const c = Math.cos(th - 0.95);
+    return inp.floor.y - 2.2 * inch - Math.max(0, -c * Lt, c * 2 * inch);
+  };
+  const C = (th: number) => ({ x: px + Lc * Math.sin(th), y: py - Lc * Math.cos(th) });
+  let arc0: Arc = makeArc(px, py, launch0, target0.x, target0.y, S[0].land);
+  for (let it = 0; it < 8; it++) {
+    swing = makeSwing(thetaHit);
+    py = pivotFor(thetaHit);
+    const c0 = C(swing.th(launch0));
+    arc0 = makeArc(c0.x, c0.y, launch0, target0.x, target0.y, S[0].land);
+    const vx = (arc0.xB - arc0.xA) * EX_D0;
+    const vy = arc0.yB - arc0.yA - 4 * arc0.H - (arc0.sb - arc0.sa);
+    thetaHit = clamp(Math.atan2(vy, vx), -1.25, -0.55);
+  }
+  swing = makeSwing(thetaHit);
+  py = pivotFor(thetaHit);
+  const cHit = C(thetaHit);
+  const cLaunch = C(swing.th(launch0));
+  arc0 = makeArc(cLaunch.x, cLaunch.y, launch0, target0.x, target0.y, S[0].land);
+  const launchAng = Math.atan2(
+    arc0.yB - arc0.yA - 4 * arc0.H - (arc0.sb - arc0.sa),
+    (arc0.xB - arc0.xA) * EX_D0,
+  );
+
+  const floorSurf = inp.floor;
+  const segs: Seg[] = [];
+  const imps: Imp[] = [];
+
+  // toss: ball is held beside the face, rises, and falls onto the strike point exactly at sHit
+  const toss0 = { x: cHit.x + 1.1 * inch, y: cHit.y + 3.0 * inch };
+  const tossLift = 4.5 * inch;
+  segs.push({
+    s0: 0,
+    s1: sHit,
+    at: (s, o) => {
+      const v = s / sHit;
+      o.x = lerp(toss0.x, cHit.x, v);
+      o.y = lerp(toss0.y, cHit.y, v) - 4 * tossLift * v * (1 - v);
+      o.scale = 1 + 0.05 * 4 * v * (1 - v);
+      o.flight = true;
+      o.rest = s < 2;
+      o.surf = floorSurf;
     },
   });
-  bounces.push({ t: tHit, x: hit.x, y: hit.y, pow: -0.9 });
-
-  const tLaunch0 = tHit + Tcp;
-  const pHit = 0.035;
-  keys.push([tHit, pHit * scrollMax]);
-
-  // ---------- flights ----------
-  type Flight = { x0: number; y0: number; vx: number; vy: number; T: number };
-  const emitFlight = (t0: number, f: Flight, floorY: number): Part => ({
-    t0,
-    t1: t0 + f.T,
-    at: (t) => {
-      const tau = t - t0;
-      return {
-        x: xAt(f.x0, f.vx, tau),
-        y: yAt(f.y0, f.vy, tau),
-        vx: f.vx * Math.exp(-K_X * tau),
-        vy: vAt(f.vy, tau),
-        omega: (f.vx * Math.exp(-K_X * tau)) / r * 0.7,
-        floorY,
-      };
+  // contact: ball is pressed on the face while it keeps swinging
+  segs.push({
+    s0: sHit,
+    s1: launch0,
+    at: (s, o) => {
+      const v = (s - sHit) / cp;
+      const c = C(swing.th(s));
+      o.x = c.x;
+      o.y = c.y;
+      o.squash = 0.7 * Math.sin(Math.PI * v);
+      o.nx = Math.cos(launchAng);
+      o.ny = Math.sin(launchAng);
+      o.surf = floorSurf;
     },
   });
+  imps.push({ s: sHit, x: cHit.x, y: cHit.y, pow: 1, kind: 0, ang: launchAng });
 
-  const vcapUp = Math.sqrt(2 * g * vh * 0.17);
-  const vminUp = Math.sqrt(2 * g * vh * 0.05);
+  // ---------- beats ----------
+  const beats: BeatInfo[] = [];
+  let prev: { x: number; y: number; surf: Surface } | null = null;
+  let screenMin = Infinity;
+  let screenMax = -Infinity;
+  for (let k = 0; k < n; k++) {
+    const sc = S[k];
+    const sf = surfs[k];
+    const cy = sf.y - r; // ball centre when resting
+    const surf: Surface = { x0: sf.x0, x1: sf.x1, y: sf.y, dark: sf.dark };
 
-  let t = tLaunch0;
-  let cur: Flight = { x0: hit.x, y0: hit.y, vx: launch.vx, vy: launch.vy, T: T0 };
-  let sPrev = pHit * scrollMax;
-  let landingIndex = 0;
-
-  /** surf = floor surface Y (page). Ball centre rests at surf - r. */
-  const landOn = (surf: number, xLand: number, flight: Flight, yl: number, final = false) => {
-    parts.push(emitFlight(t, flight, surf));
-    const tl = t + flight.T;
-    const vIn = vAt(flight.vy, flight.T);
-    const vxIn = flight.vx * Math.exp(-K_X * flight.T);
-    const minStep = vh * 0.12 * clamp(flight.T / 0.7, 0.4, 1);
-    const sWanted = surf - yl;
-    const sThis = final ? sWanted : Math.max(sWanted, sPrev + minStep);
-    keys.push([tl, sThis]);
-    sPrev = sThis;
-    const pow = clamp(vIn / 1800, 0.15, 1);
-    const smax = clamp(0.1 + 0.2 * pow, 0.1, 0.3);
-    const skid = vxIn * CONTACT * 0.45;
-    parts.push({
-      t0: tl,
-      t1: tl + CONTACT,
-      at: (tt) => {
-        const u = (tt - tl) / CONTACT;
-        const s = smax * Math.sin(Math.PI * u);
-        return {
-          x: xLand + skid * u,
-          y: surf - r + s * r,
-          vx: vxIn * (1 - u),
-          vy: 0,
-          omega: lerp((vxIn / r) * 0.7, (vxIn * 0.8) / r, u),
-          squash: s / 0.3,
-          nx: 0,
-          ny: -1,
-          floorY: surf,
-        };
-      },
-    });
-    bounces.push({ t: tl, x: xLand, y: surf, pow });
-    t = tl + CONTACT;
-    return { vIn, xAfter: xLand + skid };
-  };
-
-  const ylFor = (i: number) => vh * (0.6 + 0.07 * Math.sin(i * 1.9 + 0.6));
-
-  let x = hit.x;
-  let vInPrev = 0;
-  let xAfter = 0;
-  for (let i = 0; i < anchors.length; i++) {
-    const surf = anchors[i].y;
-    if (i > 0) {
-      const vUp = clamp(E0 * vInPrev, vminUp, vcapUp);
-      const T = solveT(anchors[i - 1].y - r, -vUp, surf - r);
-      cur = { x0: xAfter, y0: anchors[i - 1].y - r, vx: vxFor(targets[i] - xAfter, T), vy: -vUp, T };
-    }
-    const res = landOn(surf, targets[i], cur, ylFor(landingIndex++));
-    vInPrev = res.vIn;
-    xAfter = res.xAfter;
-    x = targets[i];
-  }
-
-  // ---------- final: land on the rest floor, decaying hops, roll to a stop ----------
-  {
-    const restSurf = restFloor.y;
-    const restC = restSurf - r;
-    const prevC = anchors[anchors.length - 1].y - r;
-    const dir = restFloor.x >= x ? 1 : -1;
-    const dTotal = clamp(vw * 0.22, 70, 220);
-    const xLand = clamp(restFloor.x - dir * dTotal, restFloor.x0 + padX, restFloor.x1 - padX);
-    const vUp = clamp(E0 * vInPrev, vminUp, vcapUp);
-    const T = solveT(prevC, -vUp, restC);
-    cur = { x0: xAfter, y0: prevC, vx: vxFor(xLand - xAfter, T), vy: -vUp, T };
-    const tl = t + T;
-    const restScreen = restSurf - scrollMax;
-    const room = Math.max(0, vh * 0.9 - restScreen);
-    const dS = Math.min(clamp(scrollMax * 0.08, vh * 0.15, vh * 0.4), room);
-    const sRest = clamp(scrollMax - dS, sPrev + vh * 0.05, scrollMax - 1);
-    const res = landOn(restSurf, xLand, cur, 0, true);
-    keys[keys.length - 1] = [tl, sRest];
-    sPrev = sRest;
-
-    const hops: Array<{ T: number; vUp: number; vIn: number }> = [];
-    let v = E0 * res.vIn;
-    while (v > 140 && hops.length < 9) {
-      const T2 = solveT(restC, -v, restC);
-      const vIn = vAt(-v, T2);
-      hops.push({ T: T2, vUp: v, vIn });
-      v = E0 * vIn;
-    }
-    const rollT = 0.7;
-    const weights = hops.map((h, j) => h.T * Math.pow(0.7, j));
-    const wRoll = (weights.length ? weights[weights.length - 1] : 0.3) * 0.9;
-    const wSum = weights.reduce((acc, w) => acc + w, 0) + wRoll;
-    const dRest = restFloor.x - res.xAfter;
-    let xh = res.xAfter;
-    hops.forEach((h, j) => {
-      const dx = (dRest * weights[j]) / wSum;
-      const f: Flight = { x0: xh, y0: restC, vx: vxFor(dx, h.T), vy: -h.vUp, T: h.T };
-      parts.push(emitFlight(t, f, restSurf));
-      const tl2 = t + h.T;
-      const dur = CONTACT * 0.8;
-      const pow = clamp(h.vIn / 1800, 0.08, 0.6);
-      const sm = clamp(0.06 + 0.2 * pow, 0.06, 0.2);
-      const xl = xh + dx;
-      const vxh = f.vx * Math.exp(-K_X * h.T);
-      parts.push({
-        t0: tl2,
-        t1: tl2 + dur,
-        at: (tt) => {
-          const u = (tt - tl2) / dur;
-          const s = sm * Math.sin(Math.PI * u);
-          return { x: xl + vxh * 0.02 * u, y: restC + s * r, vx: vxh * (1 - u), vy: 0, omega: vxh / r, squash: s / 0.3, nx: 0, ny: -1, floorY: restSurf };
+    // arc from the previous rest (or the serve) to this landing
+    let arc: Arc;
+    if (k === 0) arc = arc0;
+    else {
+      const pr = prev!;
+      const launch = S[k - 1].launch;
+      // push-off squash on the previous surface
+      const pSurf = pr.surf;
+      segs.push({
+        s0: launch,
+        s1: launch + WPUSH,
+        at: (s, o) => {
+          const v = (s - launch) / WPUSH;
+          o.squash = 0.5 * smooth(v);
+          o.x = pr.x;
+          o.y = pr.y + SQUASH_K * o.squash * r;
+          o.nx = 0;
+          o.ny = -1;
+          o.surf = pSurf;
         },
       });
-      bounces.push({ t: tl2, x: xl, y: restSurf, pow });
-      t = tl2 + dur;
-      xh = xl + vxh * 0.02;
-    });
-    const t0r = t;
-    const dRoll = restFloor.x - xh;
-    parts.push({
-      t0: t0r,
-      t1: t0r + rollT,
-      at: (tt) => {
-        const u = (tt - t0r) / rollT;
-        const e = 1 - Math.pow(1 - u, 2);
-        const vx = (dRoll * 2 * (1 - u)) / rollT;
-        return { x: xh + dRoll * e, y: restC, vx, vy: 0, omega: vx / r, floorY: restSurf };
+      arc = makeArc(pr.x, pr.y, launch + WPUSH, sf.x, cy, sc.land, sc.fin);
+    }
+    const a = arc;
+    segs.push({
+      s0: a.sa,
+      s1: a.sb,
+      at: (s, o) => {
+        const p = arcPos(a, s);
+        o.x = p.x;
+        o.y = p.y;
+        o.scale = 1 + 0.09 * 4 * p.t * (1 - p.t);
+        o.flight = true;
+        o.surf = surf;
       },
     });
-    t = t0r + rollT;
-    keys.push([t, scrollMax]);
-  }
-  const tEnd = t;
-
-  // ---------- sampling pass ----------
-  const N = Math.ceil(tEnd / DT) + 1;
-  const F = {
-    p: new Float32Array(N),
-    x: new Float32Array(N),
-    y: new Float32Array(N),
-    vx: new Float32Array(N),
-    vy: new Float32Array(N),
-    spin: new Float32Array(N),
-    squash: new Float32Array(N),
-    nx: new Float32Array(N),
-    ny: new Float32Array(N),
-    floorY: new Float32Array(N),
-    since: new Float32Array(N),
-    impX: new Float32Array(N),
-    impY: new Float32Array(N),
-    impPow: new Float32Array(N),
-    paddle: new Float32Array(N),
-    scroll: new Float32Array(N),
-  };
-
-  const camAt = (tt: number, kp: { i: number }) => {
-    while (kp.i < keys.length - 2 && tt > keys[kp.i + 1][0]) kp.i++;
-    const [ta, sa] = keys[kp.i];
-    const [tb, sb] = keys[kp.i + 1];
-    return lerp(sa, sb, clamp((tt - ta) / Math.max(1e-6, tb - ta), 0, 1));
-  };
-
-  const kp = { i: 0 };
-  let pi = 0;
-  let bi = -1;
-  let ang = 0;
-  let minSY = Infinity;
-  let maxSY = -Infinity;
-  let last: RawState = { x: hit.x, y: hit.y, vx: 0, vy: 0, omega: 0, squash: 0, nx: 0, ny: -1, floorY: anchors[0].y };
-  let prevP = 0;
-  for (let n = 0; n < N; n++) {
-    const tt = Math.min(n * DT, tEnd);
-    while (pi < parts.length - 1 && tt > parts[pi].t1) pi++;
-    const part = parts[pi];
-    const raw: RawState = { ...last, squash: 0, nx: 0, ny: -1, ...part.at(clamp(tt, part.t0, part.t1)) };
-    last = raw;
-    ang += raw.omega * DT;
-    while (bi + 1 < bounces.length && bounces[bi + 1].t <= tt) bi++;
-    const b = bounces[Math.max(bi, 0)];
-    const S = camAt(tt, kp);
-    const pp = Math.max(prevP, clamp(S / scrollMax, 0, 1));
-    prevP = pp;
-    F.p[n] = pp;
-    F.x[n] = raw.x;
-    F.y[n] = raw.y;
-    F.vx[n] = raw.vx;
-    F.vy[n] = raw.vy;
-    F.spin[n] = ang;
-    F.squash[n] = raw.squash;
-    F.nx[n] = raw.nx;
-    F.ny[n] = raw.ny;
-    F.floorY[n] = raw.floorY;
-    F.since[n] = bi < 0 ? 9 : tt - b.t;
-    F.impX[n] = b.x;
-    F.impY[n] = b.y;
-    F.impPow[n] = bi < 0 ? 0 : b.pow;
-    F.paddle[n] = paddleAt(tt);
-    F.scroll[n] = S;
-    const sy = raw.y - S;
-    if (tt > Tt) {
-      minSY = Math.min(minSY, sy);
-      maxSY = Math.max(maxSY, sy);
+    for (let j = 0; j <= 24; j++) {
+      const ss = a.sa + ((a.sb - a.sa) * j) / 24;
+      const p = arcPos(a, ss);
+      screenMin = Math.min(screenMin, p.y - ss);
+      screenMax = Math.max(screenMax, p.y - ss);
     }
-  }
-  F.p[N - 1] = 1;
 
-  const sample = (p: number, out: BallState): BallState => {
-    const pc = clamp(p, 0, 1);
+    // landing + settle hops
+    const pow1 = clamp(0.55 + (a.H / (0.3 * vh)) * 0.45, 0.5, 1);
+    const w = sc.fin ? [0.1, 0.34, 0.08, 0.2, 0.06] : [0.17, 0.27, 0.08, 0.2, 0.06];
+    const ws = w.map((f) => f * sc.wset);
+    const t1 = sc.land;
+    const t2 = t1 + ws[0];
+    const t3 = t2 + ws[1];
+    const t4 = t3 + ws[2];
+    const t5 = t4 + ws[3];
+    const t6 = t5 + ws[4];
+    const h2 = sc.fin ? 1.45 * r : clamp(a.H * 0.2, 1.3 * r, 3.0 * r);
+    const h3 = h2 * 0.28;
+    const xRest = sf.xRest;
+    const xL = sf.x;
+    const land = (s0: number, s1: number, pow: number, x: number) =>
+      segs.push({
+        s0,
+        s1,
+        at: (s, o) => {
+          const v = (s - s0) / (s1 - s0);
+          o.squash = pow * Math.sin(Math.PI * v);
+          o.x = x;
+          o.y = cy + SQUASH_K * o.squash * r;
+          o.nx = 0;
+          o.ny = -1;
+          o.surf = surf;
+        },
+      });
+    land(t1, t2, pow1, xL);
+    imps.push({ s: t1, x: xL, y: sf.y, pow: pow1, kind: 1, ang: 0 });
+    segs.push({
+      s0: t2,
+      s1: t3,
+      at: (s, o) => {
+        const v = (s - t2) / (t3 - t2);
+        o.x = lerp(xL, xRest, smooth(v));
+        o.y = cy - 4 * h2 * v * (1 - v);
+        o.flight = true;
+        o.surf = surf;
+      },
+    });
+    land(t3, t4, pow1 * 0.38, xRest);
+    imps.push({ s: t3, x: xRest, y: sf.y, pow: pow1 * 0.38, kind: 1, ang: 0 });
+    segs.push({
+      s0: t4,
+      s1: t5,
+      at: (s, o) => {
+        const v = (s - t4) / (t5 - t4);
+        o.x = xRest;
+        o.y = cy - 4 * h3 * v * (1 - v);
+        o.flight = true;
+        o.surf = surf;
+      },
+    });
+    land(t5, t6, pow1 * 0.14, xRest);
+    imps.push({ s: t5, x: xRest, y: sf.y, pow: pow1 * 0.14, kind: 1, ang: 0 });
+    // rest
+    const restEnd = k === n - 1 ? Infinity : S[k].launch;
+    segs.push({
+      s0: t6,
+      s1: restEnd,
+      at: (_s, o) => {
+        o.x = xRest;
+        o.y = cy;
+        o.rest = true;
+        o.surf = surf;
+      },
+    });
+    beats.push({ y: sf.y, land: sc.land, settled: sc.settled, launch: sc.launch, x: xRest });
+    prev = { x: xRest, y: cy, surf };
+  }
+  segs.sort((p, q) => p.s0 - q.s0);
+  imps.sort((p, q) => p.s - q.s);
+  // make the first rest start exactly where the settle ends even if rounding left a hairline gap
+  const segStarts = segs.map((q) => q.s0);
+
+  const finLand = sched[n - 1].fin ? sched[n - 1].land : Infinity;
+  const GH = 0.012 * vh;
+  const tmp = {} as BallState;
+
+  const findSeg = (s: number) => {
     let lo = 0;
-    let hi = N - 1;
+    let hi = segStarts.length - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
-      if (F.p[mid] <= pc) lo = mid;
+      if (segStarts[mid] <= s) lo = mid;
       else hi = mid - 1;
     }
-    const i = lo;
-    const j = Math.min(N - 1, i + 1);
-    const span = F.p[j] - F.p[i];
-    const f = span > 1e-9 ? clamp((pc - F.p[i]) / span, 0, 1) : 0;
-    const L = (a: Float32Array) => lerp(a[i], a[j], f);
-    out.x = L(F.x);
-    out.y = L(F.y);
-    out.vx = L(F.vx);
-    out.vy = L(F.vy);
-    out.spin = L(F.spin);
-    out.squash = L(F.squash);
-    out.nx = F.nx[i];
-    out.ny = F.ny[i];
-    out.floorY = F.floorY[i];
-    out.since = F.since[i] + f * DT;
-    out.impX = F.impX[i];
-    out.impY = F.impY[i];
-    out.impPow = F.impPow[i];
-    out.paddle = L(F.paddle);
-    out.scroll = L(F.scroll);
-    out.p = pc;
-    return out;
+    return segs[lo];
+  };
+  const findImp = (s: number) => {
+    let lo = -1;
+    let hi = imps.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (imps[mid].s <= s) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  const base = (s: number, o: BallState) => {
+    o.x = 0;
+    o.y = 0;
+    o.scale = 1;
+    o.squash = 0;
+    o.nx = 0;
+    o.ny = -1;
+    o.flight = false;
+    o.rest = false;
+    findSeg(s).at(s, o);
+  };
+
+  const sample = (sIn: number, o: BallState): BallState => {
+    const s = clamp(sIn, 0, scrollMax);
+    base(s, o);
+    // velocity (screen px per scroll px) for stretch + trail
+    o.stretch = 0;
+    o.sAng = 0;
+    o.speed = 0;
+    if (o.flight) {
+      const d = 2;
+      base(s + d, tmp);
+      const x1 = tmp.x;
+      const y1 = tmp.y;
+      base(s - d, tmp);
+      const vxs = (x1 - tmp.x) / (2 * d);
+      const vys = (y1 - tmp.y) / (2 * d) - 1;
+      const sp = Math.hypot(vxs, vys);
+      o.speed = sp;
+      o.sAng = Math.atan2(vys, vxs);
+      o.stretch = clamp((sp - 1.2) * 0.07, 0, 0.26);
+      base(s, o);
+      o.speed = sp;
+      o.sAng = Math.atan2(vys, vxs);
+      o.stretch = clamp((sp - 1.2) * 0.07, 0, 0.26);
+    }
+    // spin follows horizontal travel (rolling sense) plus a hard spin off the serve
+    const since = clamp((s - launch0) / (0.5 * vh), 0, 1);
+    o.spin = (0.85 * o.x) / r + (s > launch0 ? -7 * easeOut3(since) : 0);
+    o.surf = o.surf ?? floorSurf;
+
+    const ii = findImp(s);
+    if (ii >= 0) {
+      const im = imps[ii];
+      o.impX = im.x;
+      o.impY = im.y;
+      o.impPow = im.pow;
+      o.impSince = s - im.s;
+      o.impKind = im.kind;
+      o.impAng = im.ang;
+    } else {
+      o.impX = 0;
+      o.impY = 0;
+      o.impPow = 0;
+      o.impSince = 1e9;
+      o.impKind = 1;
+      o.impAng = 0;
+    }
+
+    const th = swing.th(s);
+    o.th = th;
+    o.yaw = swing.yaw(s);
+    const dth = Math.abs(th - swing.th(s - GH));
+    const fast = clamp((dth - 0.03) / 0.09, 0, 1);
+    for (let g = 0; g < 3; g++) {
+      o.ghost[g] = swing.th(s - GH * (g + 1) * 1.15);
+      o.ghostA[g] = fast * [0.2, 0.12, 0.06][g];
+    }
+
+    // finale button reaction (spring press + glow pulse)
+    const tau = (s - finLand) / (0.2 * vh);
+    if (tau >= 0 && tau <= 1.6) {
+      const tt = Math.min(1, tau);
+      o.press = Math.exp(-3.4 * tau) * Math.cos(8.2 * tau) * (1 - tt * tt * tt) * (tau < 0.02 ? tau / 0.02 : 1);
+      o.glow = easeOut3(Math.min(1, tau / 0.1)) * Math.exp(-2.6 * tau) * (1 - smooth((tau - 1) / 0.6));
+    } else {
+      o.press = 0;
+      o.glow = 0;
+    }
+    return o;
   };
 
   return {
     radius: r,
+    inch,
     scrollMax,
-    paddle: { x: pivot.x, y: pivot.y, geom },
-    duration: tEnd,
+    pivot: { x: px, y: py },
     sample,
-    screenRange: { min: minSY, max: maxSY },
-    bounces: bounces.length,
+    beats,
+    serve: { hit: sHit, launch: launch0 },
+    screenRange: { min: screenMin, max: screenMax },
   };
 }
 
 export const emptyState = (): BallState => ({
-  x: 0, y: 0, vx: 0, vy: 0, spin: 0, squash: 0, nx: 0, ny: -1, floorY: 0, since: 9, impX: 0, impY: 0, impPow: 0, paddle: 0, scroll: 0, p: 0,
+  x: 0,
+  y: 0,
+  scale: 1,
+  spin: 0,
+  squash: 0,
+  nx: 0,
+  ny: -1,
+  stretch: 0,
+  sAng: 0,
+  speed: 0,
+  flight: false,
+  rest: false,
+  surf: { x0: 0, x1: 0, y: 0, dark: false },
+  impX: 0,
+  impY: 0,
+  impPow: 0,
+  impSince: 1e9,
+  impKind: 1,
+  impAng: 0,
+  th: 0,
+  yaw: 0,
+  ghost: [0, 0, 0],
+  ghostA: [0, 0, 0],
+  press: 0,
+  glow: 0,
 });

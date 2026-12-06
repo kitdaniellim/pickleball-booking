@@ -13,7 +13,7 @@ export function FinalCta() {
       </div>
       <div className="mx-auto w-full max-w-6xl">
         <div data-ball-anchor="rest" className="w-full sm:w-fit">
-          <Link href="/book" className={buttonClass("primary", "lg", "w-full sm:min-w-64")}>
+          <Link href="/book" className={buttonClass("primary", "lg", "ball-press w-full sm:min-w-64")}>
             Book the court
           </Link>
         </div>
