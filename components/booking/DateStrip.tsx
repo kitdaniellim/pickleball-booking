@@ -23,13 +23,15 @@ export function DateStrip({ days, today, tomorrow, value, onChange }: Props) {
   const rail = useRef<HTMLDivElement>(null);
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
 
+  const first = useRef(true);
   useEffect(() => {
     const el = refs.current[value];
     const box = rail.current;
     if (!el || !box) return;
     const target = el.offsetLeft - (box.clientWidth - el.offsetWidth) / 2;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    box.scrollTo({ left: Math.max(0, target), behavior: reduce ? "auto" : "smooth" });
+    box.scrollTo({ left: Math.max(0, target), behavior: reduce || first.current ? "auto" : "smooth" });
+    first.current = false;
   }, [value]);
 
   const move = (delta: number) => {

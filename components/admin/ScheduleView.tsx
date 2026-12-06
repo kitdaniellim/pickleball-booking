@@ -156,12 +156,13 @@ export function ScheduleView() {
           <ChevronLeft size={20} />
         </button>
         <button
-          className="min-h-11 cursor-pointer rounded-full bg-ink px-4 text-[15px] font-semibold text-paper transition-transform active:scale-95 disabled:opacity-40"
+          className={`min-h-11 rounded-full px-4 text-[15px] font-semibold transition-[background-color,color,transform] duration-200 ${weekStart === today ? "cursor-default bg-optic text-ink" : "cursor-pointer bg-ink text-paper active:scale-95"}`}
           onClick={() => {
+            if (weekStart === today) return;
             clear();
             setWeekStart(today);
           }}
-          disabled={weekStart === today}
+          aria-current={weekStart === today ? "date" : undefined}
         >
           Today
         </button>
@@ -209,7 +210,7 @@ export function ScheduleView() {
                     ? "bg-court text-paper"
                     : st === "blocked"
                       ? `adm-hatch bg-paper-2 ring-1 ring-inset ${chosen ? "ring-2 ring-ink" : "ring-ink/20"}`
-                      : "bg-paper-2/60";
+                      : "bg-line/45 ring-1 ring-inset ring-line";
               return (
                 <button
                   key={d}

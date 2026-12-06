@@ -32,7 +32,7 @@ export function Skeleton({ className = "" }: { className?: string }) {
 
 export function Toolbar({ meta, children }: { meta: string; children?: React.ReactNode }) {
   return (
-    <div className="sticky top-0 z-20 -mx-4 mb-4 flex min-h-14 items-center justify-between gap-3 bg-paper/92 px-4 py-2 backdrop-blur md:-mx-8 md:px-8">
+    <div className="sticky top-0 z-20 -mx-4 mb-4 flex min-h-14 items-center justify-between gap-3 bg-paper px-4 py-2 md:-mx-8 md:px-8">
       <p className="min-w-0 text-[15px] font-medium leading-tight text-muted">{meta}</p>
       <div className="flex shrink-0 items-center gap-2">{children}</div>
     </div>

@@ -42,7 +42,7 @@ export function Rates() {
             </>
           )}
         </div>
-        <p className="mt-5 text-paper/80">
+        <p className="mt-5 text-paper">
           {hydrated
             ? `Open ${formatHour(s.openHour)} to ${formatHour(s.closeHour)}, up to ${s.maxHours} hours per booking.`
             : " "}

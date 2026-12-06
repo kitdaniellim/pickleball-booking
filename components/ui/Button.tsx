@@ -7,13 +7,15 @@ type Size = "md" | "lg";
 const base =
   "inline-flex items-center justify-center gap-2 rounded-full font-semibold cursor-pointer select-none " +
   "transition-[background-color,color,box-shadow,transform] duration-200 ease-out active:scale-[0.97] " +
-  "disabled:opacity-45 disabled:pointer-events-none";
+  "disabled:pointer-events-none";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-optic text-ink hover:bg-optic-deep shadow-[0_6px_20px_-8px_rgba(196,220,42,0.9)]",
-  dark: "bg-ink text-paper hover:bg-ink-2",
-  ghost: "bg-transparent text-ink ring-1 ring-inset ring-ink/20 hover:bg-ink/5",
-  danger: "bg-transparent text-danger ring-1 ring-inset ring-danger/40 hover:bg-danger/10",
+  // Disabled primary goes neutral: a dimmed optic yellow reads as muddy olive on every surface.
+  primary:
+    "bg-optic text-ink hover:bg-optic-deep shadow-[0_6px_20px_-8px_rgba(196,220,42,0.9)] disabled:bg-ink/8 disabled:text-ink/40 disabled:shadow-none",
+  dark: "bg-ink text-paper hover:bg-ink-2 disabled:opacity-45",
+  ghost: "bg-transparent text-ink ring-1 ring-inset ring-ink/20 hover:bg-ink/5 disabled:opacity-45",
+  danger: "bg-transparent text-danger ring-1 ring-inset ring-danger/40 hover:bg-danger/10 disabled:opacity-45",
 };
 
 const sizes: Record<Size, string> = {

@@ -25,9 +25,13 @@ export interface SummaryProps {
   onAction: () => void;
 }
 
+/** Disabled = quiet outline on the dark surface (not dimmed yellow). Local override; Button stays untouched. */
+const DISABLED =
+  "disabled:bg-transparent! disabled:text-paper/55! disabled:opacity-100! disabled:shadow-none! disabled:ring-1 disabled:ring-inset disabled:ring-paper/25";
+
 function Action({ p, full }: { p: SummaryProps; full?: boolean }) {
   return (
-    <Button size="lg" disabled={p.actionDisabled || p.busy} onClick={p.onAction} className={full ? "w-full" : "shrink-0 px-6"}>
+    <Button size="lg" disabled={p.actionDisabled || p.busy} onClick={p.onAction} className={`${full ? "w-full" : "shrink-0 px-6"} ${DISABLED}`}>
       {p.busy && <Loader2 className="size-5 animate-spin" aria-hidden />}
       {p.busy ? "Booking" : p.actionLabel}
     </Button>
@@ -67,7 +71,7 @@ export function SummaryCard(p: SummaryProps) {
 
       <div className="mb-5 flex items-end justify-between">
         <span className="text-sm text-paper/70">Total</span>
-        <span className="font-display text-5xl font-bold leading-none text-optic">{formatPeso(p.total)}</span>
+        <span className={`font-display text-5xl font-bold leading-none ${has ? "text-optic" : "text-paper/40"}`}>{has ? formatPeso(p.total) : "—"}</span>
       </div>
       <p className={`min-h-5 text-sm text-[#ffb4a6] ${p.error ? "mb-3" : ""}`} role={p.error ? "alert" : undefined}>
         {p.error}
@@ -95,7 +99,7 @@ export function SummaryBar(p: SummaryProps) {
             {has ? ` · ${formatRange(p.start!, p.hours)}` : ""}
           </p>
           <p className="flex items-baseline gap-2">
-            <span className="font-display text-[32px] font-bold leading-none text-optic">{formatPeso(p.total)}</span>
+            <span className={`font-display text-[32px] font-bold leading-none ${has ? "text-optic" : "text-paper/40"}`}>{has ? formatPeso(p.total) : "—"}</span>
             {has && <span className="text-[13px] text-paper/70">{p.hours} h</span>}
           </p>
         </div>

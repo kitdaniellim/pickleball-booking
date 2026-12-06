@@ -1,6 +1,7 @@
 "use client";
 
-import { Ban, Clock, Lock, Wrench } from "lucide-react";
+import { useState } from "react";
+import { Ban, ChevronDown, Lock, Wrench } from "lucide-react";
 import { formatHour, formatPeso } from "@/lib/schedule";
 import type { Slot } from "@/lib/types";
 
@@ -17,13 +18,12 @@ const GROUPS = [
 
 const COLS = 4;
 
-const STATE_LABEL: Record<Slot["state"], string> = { open: "Open", booked: "Booked", blocked: "Closed", past: "Past" };
+const STATE_LABEL: Record<Slot["state"], string> = { open: "Open", booked: "Booked", blocked: "Closed", past: "Passed" };
 
 function StateIcon({ state }: { state: Slot["state"] }) {
   const cls = "size-3.5 shrink-0";
   if (state === "booked") return <Lock className={cls} aria-hidden />;
   if (state === "blocked") return <Wrench className={cls} aria-hidden />;
-  if (state === "past") return <Clock className={cls} aria-hidden />;
   return <Ban className={cls} aria-hidden />;
 }
 
@@ -34,12 +34,34 @@ interface Props {
 }
 
 export function TimeGrid({ slots, selection, onPick }: Props) {
+  const [showPast, setShowPast] = useState(false);
+  const past = slots.filter((s) => s.state === "past");
+  const live = past.length ? slots.filter((s) => s.state !== "past") : slots;
   const inRange = (h: number) => !!selection && h >= selection.start && h < selection.start + selection.hours;
 
   return (
     <div className="space-y-5">
+      {past.length > 0 && (
+        <div>
+          <button
+            type="button"
+            aria-expanded={showPast}
+            onClick={() => setShowPast((v) => !v)}
+            className="-ml-2 flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm text-muted transition-colors active:bg-ink/5"
+          >
+            <span>
+              Earlier today · {past.length} {past.length === 1 ? "slot" : "slots"} passed
+            </span>
+            <ChevronDown className={`size-4 transition-transform duration-200 ${showPast ? "rotate-180" : ""}`} aria-hidden />
+          </button>
+          {showPast && (
+            <p className="mt-1 text-sm text-muted">{past.map((s) => formatHour(s.hour)).join(" · ")}</p>
+          )}
+        </div>
+      )}
+      {past.length > 0 && !live.length && <p className="text-sm text-muted">Nothing left today. Pick another day.</p>}
       {GROUPS.map((g) => {
-        const list = slots.filter((s) => g.match(s.hour));
+        const list = live.filter((s) => g.match(s.hour));
         if (!list.length) return null;
         return (
           <div key={g.key} role="group" aria-label={g.label}>
@@ -57,9 +79,7 @@ export function TimeGrid({ slots, selection, onPick }: Props) {
                   ? "bg-optic text-ink ring-optic-deep shadow-[0_8px_18px_-10px_rgba(120,140,0,0.9)]"
                   : open
                     ? "bg-white text-ink ring-line hover:ring-ink/40"
-                    : s.state === "past"
-                      ? "bg-transparent text-muted/70 ring-line/70"
-                      : "bg-paper-2 text-muted ring-line [background-image:repeating-linear-gradient(135deg,transparent_0_6px,rgba(12,26,43,0.06)_6px_8px)]";
+                    : "bg-paper-2 text-muted ring-line [background-image:repeating-linear-gradient(135deg,transparent_0_6px,rgba(12,26,43,0.06)_6px_8px)]";
                 return (
                   <div key={s.hour} className="relative">
                     <button

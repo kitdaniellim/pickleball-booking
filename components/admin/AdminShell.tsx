@@ -3,12 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
-import { CalendarDays, CalendarRange, ClipboardList, Lock, Settings } from "lucide-react";
+import { CalendarDays, CalendarRange, ClipboardList, Settings, Smartphone } from "lucide-react";
 import { useHydrated, useStore } from "@/lib/store";
-import { PinGate } from "./PinGate";
 import { Skeleton } from "./Chips";
 import { ToastProvider } from "./Toast";
-import { setUnlocked, useLock } from "./lib";
 
 const TABS = [
   { href: "/admin", label: "Today", icon: CalendarDays },
@@ -18,23 +16,18 @@ const TABS = [
 ];
 
 export function AdminShell({ children }: { children: ReactNode }) {
-  const lock = useLock();
   const hydrated = useHydrated();
   const pathname = usePathname();
 
   // Live sync: another tab wrote to localStorage, so pull the new state in.
   useEffect(() => {
-    if (lock !== "open") return;
     const key = useStore.persist.getOptions().name;
     const onStorage = (e: StorageEvent) => {
       if (e.key === key || e.key === null) void useStore.persist.rehydrate();
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [lock]);
-
-  if (lock === "unknown") return <div className="min-h-dvh bg-ink" />;
-  if (lock === "locked") return <PinGate />;
+  }, []);
 
   const active = (href: string) => (href === "/admin" ? pathname === "/admin" : pathname.startsWith(href));
 
@@ -65,14 +58,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </Link>
           );
         })}
-        <button
-          onClick={() => setUnlocked(false)}
-          aria-label="Lock admin"
-          className="flex min-h-16 w-14 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-paper/65 transition-colors hover:text-paper md:mt-auto md:min-h-0 md:w-full md:py-3"
+        {/* POC view switch: jump to what players see. No login in the MVP; Supabase Auth gates this later. */}
+        <Link
+          href="/"
+          className="flex min-h-16 w-16 flex-col items-center justify-center gap-0.5 border-l border-white/10 text-[11px] font-semibold text-optic transition-colors hover:text-paper md:mt-auto md:min-h-0 md:w-full md:border-l-0 md:border-t md:pt-4 md:pb-3"
         >
-          <Lock size={20} />
-          Lock
-        </button>
+          <Smartphone size={20} />
+          Client view
+        </Link>
       </nav>
 
       <main className="min-h-dvh px-4 pb-28 pt-[max(0.5rem,env(safe-area-inset-top))] md:ml-[76px] md:px-8 md:pb-12">

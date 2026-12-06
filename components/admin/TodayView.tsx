@@ -10,7 +10,7 @@ import { PayChip, Toolbar } from "./Chips";
 import { fmtDay, reasonLabel, useNow } from "./lib";
 
 const ROW = 72; // px per hour
-const GUTTER = 56;
+const GUTTER = 84;
 
 export function TodayView() {
   const settings = useStore((s) => s.settings);
@@ -66,9 +66,9 @@ export function TodayView() {
           <ChevronLeft size={20} />
         </button>
         <button
-          className="min-h-11 cursor-pointer rounded-full bg-ink px-4 text-[15px] font-semibold text-paper transition-transform active:scale-95 disabled:opacity-40"
+          className={`min-h-11 rounded-full px-4 text-[15px] font-semibold transition-[background-color,color,transform] duration-200 ${date === today ? "cursor-default bg-optic text-ink" : "cursor-pointer bg-ink text-paper active:scale-95"}`}
           onClick={() => setDate(today)}
-          disabled={date === today}
+          aria-current={date === today ? "date" : undefined}
         >
           Today
         </button>
@@ -85,14 +85,17 @@ export function TodayView() {
       </div>
 
       <div className="relative mt-5 overflow-hidden rounded-[var(--radius-card)] bg-white ring-1 ring-line" style={{ height }}>
+        {pastPx > 0 && (
+          <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 bg-paper-2/70" style={{ height: pastPx }} />
+        )}
+        <div aria-hidden className="pointer-events-none absolute inset-y-0 w-px bg-line" style={{ left: GUTTER }} />
         {hours.map((h, i) => (
           <div key={h} className="absolute inset-x-0 border-t border-line" style={{ top: i * ROW, height: ROW }}>
-            <span className="absolute left-3 top-1.5 text-xs font-medium text-muted">{formatHour(h)}</span>
+            <span className="absolute left-0 top-1.5 whitespace-nowrap pr-3 text-right text-xs font-medium text-muted" style={{ width: GUTTER }}>
+              {formatHour(h)}
+            </span>
           </div>
         ))}
-        {pastPx > 0 && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 bg-paper-2/60" style={{ height: pastPx, left: GUTTER }} />
-        )}
 
         {blocks.map((b) => (
           <div
@@ -132,7 +135,7 @@ export function TodayView() {
 
         {showNow && (
           <div ref={nowRef} className="pointer-events-none absolute inset-x-0 z-10 flex items-center" style={{ top: (nowPos - openHour) * ROW }}>
-            <span className="ml-1.5 size-2.5 rounded-full bg-danger" />
+            <span className="-ml-1 size-2.5 rounded-full bg-danger" style={{ marginLeft: GUTTER - 5 }} />
             <span className="h-0.5 flex-1 bg-danger" />
           </div>
         )}

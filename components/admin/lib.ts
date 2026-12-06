@@ -1,52 +1,14 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { fromISODate } from "@/lib/schedule";
+import { useEffect, useState } from "react";
+import { clubNow, fromISODate } from "@/lib/schedule";
 import type { Block, BlockReason, Booking, ISODate } from "@/lib/types";
-
-/**
- * MVP admin lock. The PIN lives in lib/brand.ts and the unlocked flag in sessionStorage.
- * This is a demo gate, not security: Supabase Auth (staff accounts + RLS) replaces it.
- */
-const SESSION_KEY = "dink-yard-admin-unlocked";
-const listeners = new Set<() => void>();
-
-export type LockState = "unknown" | "locked" | "open";
-
-function readLock(): LockState {
-  try {
-    return sessionStorage.getItem(SESSION_KEY) === "1" ? "open" : "locked";
-  } catch {
-    return "locked";
-  }
-}
-
-export function setUnlocked(on: boolean) {
-  try {
-    if (on) sessionStorage.setItem(SESSION_KEY, "1");
-    else sessionStorage.removeItem(SESSION_KEY);
-  } catch {
-    /* private mode: stay locked */
-  }
-  listeners.forEach((l) => l());
-}
-
-export function useLock(): LockState {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    readLock,
-    () => "unknown",
-  );
-}
 
 /** Current time, refreshed on an interval. Only call from components that render after hydration. */
 export function useNow(ms = 30_000) {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => clubNow());
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), ms);
+    const id = setInterval(() => setNow(clubNow()), ms);
     return () => clearInterval(id);
   }, [ms]);
   return now;

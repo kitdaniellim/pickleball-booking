@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarCheck, Box } from "lucide-react";
+import { CalendarCheck, Box, LayoutDashboard } from "lucide-react";
 import { brand } from "@/lib/brand";
 import { BallMark } from "@/components/ball/BallMark";
 
@@ -22,7 +22,7 @@ export function SiteNav() {
       >
         <Link href="/" className="mr-auto flex min-h-11 items-center gap-2 pr-2" aria-label={`${brand.name} home`}>
           <BallMark className="h-7 w-7" />
-          <span className="font-display text-xl font-bold uppercase leading-none tracking-wide">{brand.name}</span>
+          <span className="whitespace-nowrap font-display text-lg font-bold uppercase leading-none tracking-wide sm:text-xl">{brand.name}</span>
         </Link>
         {links.map(({ href, label, Icon }) => {
           const active = pathname === href || pathname.startsWith(`${href}/`);
@@ -41,6 +41,15 @@ export function SiteNav() {
             </Link>
           );
         })}
+        {/* POC view switch: the owner's side. No login in the MVP; Supabase Auth gates this later. */}
+        <Link
+          href="/admin"
+          aria-label="Admin view"
+          className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-3 text-[15px] font-medium text-optic ring-1 ring-inset ring-optic/40 transition-colors duration-200 hover:bg-optic/10"
+        >
+          <LayoutDashboard className="h-[18px] w-[18px]" aria-hidden />
+          <span className="hidden sm:inline">Admin view</span>
+        </Link>
         <Link
           href="/book"
           className="ml-1 flex min-h-11 items-center rounded-full bg-optic px-5 text-[15px] font-semibold text-ink transition-[background-color,transform] duration-200 hover:bg-optic-deep active:scale-[0.97]"
