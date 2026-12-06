@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { brand } from "./brand";
@@ -150,12 +150,14 @@ export const useStore = create<State>()(
  * Render skeletons until this returns true to avoid SSR/localStorage mismatches.
  */
 export function useHydrated() {
-  const [done, setDone] = useState(() => useStore.persist.hasHydrated());
+  const done = useSyncExternalStore(subscribeHydration, getHydrated, getServerHydrated);
   useEffect(() => {
-    const unsub = useStore.persist.onFinishHydration(() => setDone(true));
     if (!useStore.persist.hasHydrated()) void useStore.persist.rehydrate();
-    else setDone(true);
-    return unsub;
   }, []);
   return done;
 }
+
+// persist API is undefined during SSR (no localStorage), so the server snapshot is always false.
+const subscribeHydration = (cb: () => void) => useStore.persist.onFinishHydration(cb);
+const getHydrated = () => useStore.persist.hasHydrated();
+const getServerHydrated = () => false;
