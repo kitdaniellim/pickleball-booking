@@ -1,12 +1,7 @@
-import { SQUASH_K, type BallState } from "./ball-path";
+import type { BallState, PaddleGeom } from "./ball-path";
 
 const TAU = Math.PI * 2;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-
-let DPR = 1;
-export function setRenderDpr(d: number) {
-  DPR = d;
-}
 
 /** 40 hole centres spread over the unit sphere (Fibonacci lattice). */
 const HOLES: Array<[number, number, number]> = (() => {
@@ -22,7 +17,8 @@ const HOLES: Array<[number, number, number]> = (() => {
   return out;
 })();
 
-const AXIS_TILT = 0.62;
+const AXIS_TILT = 0.62; // spin axis leans toward the viewer so holes travel in ellipses
+const AX = 0;
 const AY = Math.sin(AXIS_TILT);
 const AZ = Math.cos(AXIS_TILT);
 
@@ -33,11 +29,12 @@ function drawHoles(ctx: CanvasRenderingContext2D, r: number, spin: number) {
   const holeR = 0.15;
   for (let i = 0; i < HOLES.length; i++) {
     const [vx, vy, vz] = HOLES[i];
-    const dot = AY * vy + AZ * vz;
+    // Rodrigues rotation about (AX, AY, AZ)
+    const dot = AX * vx + AY * vy + AZ * vz;
     const cx = AY * vz - AZ * vy;
-    const cy = AZ * vx;
-    const cz = -AY * vx;
-    const x = vx * c + cx * s;
+    const cy = AZ * vx - AX * vz;
+    const cz = AX * vy - AY * vx;
+    const x = vx * c + cx * s + AX * dot * k;
     const y = vy * c + cy * s + AY * dot * k;
     const z = vz * c + cz * s + AZ * dot * k;
     if (z < 0.1) continue;
@@ -53,6 +50,7 @@ function drawHoles(ctx: CanvasRenderingContext2D, r: number, spin: number) {
     ctx.beginPath();
     ctx.ellipse(0, 0, minor, major, 0, 0, TAU);
     ctx.fill();
+    // lit lower rim
     ctx.strokeStyle = `rgba(255,255,190,${0.22 * z})`;
     ctx.lineWidth = Math.max(0.5, r * 0.04);
     ctx.beginPath();
@@ -62,22 +60,27 @@ function drawHoles(ctx: CanvasRenderingContext2D, r: number, spin: number) {
   }
 }
 
-export function drawBall(ctx: CanvasRenderingContext2D, cx: number, cy: number, r0: number, st: BallState, wobble = 0, spinAdd = 0) {
-  const r = r0 * st.scale;
+export function drawBall(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BallState, wobble = 0) {
   ctx.save();
   ctx.translate(cx, cy);
+  // deformation: squash along the contact normal, otherwise stretch along velocity
   if (st.squash > 0.002) {
     const a = Math.atan2(st.ny, st.nx);
-    const s = clamp(st.squash, 0, 1);
+    const s = clamp(st.squash, 0, 1) * 0.3;
     ctx.rotate(a);
-    ctx.scale(1 - SQUASH_K * s, 1 + 0.24 * s);
+    ctx.scale(1 - s, 1 + s * 0.6);
     ctx.rotate(-a);
-  } else if (st.stretch > 0.004) {
-    ctx.rotate(st.sAng);
-    ctx.scale(1 + st.stretch, 1 - st.stretch * 0.55);
-    ctx.rotate(-st.sAng);
-  } else if (wobble) {
-    ctx.scale(1 + wobble, 1 - wobble);
+  } else {
+    const sp = Math.hypot(st.vx, st.vy);
+    const stretch = clamp(sp / 2800, 0, 0.14);
+    if (stretch > 0.004) {
+      const a = Math.atan2(st.vy, st.vx);
+      ctx.rotate(a);
+      ctx.scale(1 + stretch, 1 - stretch * 0.6);
+      ctx.rotate(-a);
+    } else if (wobble) {
+      ctx.scale(1 + wobble, 1 - wobble);
+    }
   }
 
   const g = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, -r * 0.1, -r * 0.1, r * 1.25);
@@ -94,10 +97,11 @@ export function drawBall(ctx: CanvasRenderingContext2D, cx: number, cy: number, 
   ctx.beginPath();
   ctx.arc(0, 0, r, 0, TAU);
   ctx.clip();
-  drawHoles(ctx, r, st.spin + spinAdd);
+  drawHoles(ctx, r, st.spin);
+  // core shadow on the lower right, then a small specular
   const sh = ctx.createRadialGradient(-r * 0.3, -r * 0.35, r * 0.4, 0, 0, r * 1.05);
   sh.addColorStop(0, "rgba(40,50,0,0)");
-  sh.addColorStop(1, "rgba(40,50,0,0.4)");
+  sh.addColorStop(1, "rgba(40,50,0,0.38)");
   ctx.fillStyle = sh;
   ctx.fillRect(-r, -r, r * 2, r * 2);
   ctx.restore();
@@ -109,136 +113,91 @@ export function drawBall(ctx: CanvasRenderingContext2D, cx: number, cy: number, 
   ctx.restore();
 }
 
-/** Soft contact shadow on the surface: grows and softens with height, sharpens on touchdown. */
-export function drawShadow(ctx: CanvasRenderingContext2D, x: number, surfY: number, r: number, h: number, squash: number, vis: number) {
-  const k = h / r;
-  const a = (0.5 * Math.exp(-k / 7)) * vis;
+export function drawShadow(ctx: CanvasRenderingContext2D, x: number, floorY: number, r: number, h: number, squash: number) {
+  const far = clamp(h / 320, 0, 1);
+  const a = 0.42 * Math.exp(-h / 240);
   if (a < 0.015) return;
-  const far = clamp(k / 12, 0, 1);
-  const rx = r * (1.1 + 0.55 * far + squash * 0.35);
-  const ry = Math.max(2, rx * 0.2);
+  const rx = r * (1.05 + 0.4 * far + squash * 0.35);
+  const ry = rx * 0.22;
+  const soft = 0.35 + 0.5 * far;
   ctx.save();
-  ctx.translate(x, surfY);
+  ctx.translate(x, floorY + 1);
   ctx.scale(1, ry / rx);
-  const soft = 0.3 + 0.5 * far;
   const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
-  g.addColorStop(0, `rgba(4,10,20,${a})`);
-  g.addColorStop(1 - soft, `rgba(4,10,20,${a * 0.65})`);
-  g.addColorStop(1, "rgba(4,10,20,0)");
+  g.addColorStop(0, `rgba(8,16,28,${a})`);
+  g.addColorStop(1 - soft, `rgba(8,16,28,${a * 0.7})`);
+  g.addColorStop(1, "rgba(8,16,28,0)");
   ctx.fillStyle = g;
   ctx.beginPath();
   ctx.arc(0, 0, rx, 0, TAU);
   ctx.fill();
-  if (k < 3) {
-    const t = 1 - k / 3;
-    ctx.scale(1, 1);
-    ctx.fillStyle = `rgba(2,6,14,${0.55 * t * vis})`;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, rx * 0.55, rx * 0.12, 0, 0, TAU);
-    ctx.fill();
-  }
   ctx.restore();
 }
 
-/** Dust ring and a fading scuff on the surface after a landing (distances are scroll px). */
-export function drawImpact(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, since: number, pow: number, vh: number, dark: boolean) {
-  const ringLife = 0.1 * vh;
-  const scuffLife = 0.42 * vh;
-  if (since < scuffLife) {
-    const t = since / scuffLife;
-    const a = 0.34 * pow * (1 - t) * (1 - t);
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.fillStyle = dark ? `rgba(244,242,234,${a})` : `rgba(12,26,43,${a})`;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r * (0.8 + 1.3 * pow), 1.6, 0, 0, TAU);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(r * 0.5, 1.5, r * (0.35 + 0.5 * pow), 1.1, 0, 0, TAU);
-    ctx.fill();
-    ctx.restore();
-  }
-  if (since > ringLife) return;
-  const u = since / ringLife;
-  const e = 1 - Math.pow(1 - u, 3);
-  const rx = r * (0.9 + 3.2 * e * (0.4 + pow * 0.6));
-  const ry = rx * 0.18;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.lineWidth = 2.6 * (1 - u) + 0.6;
-  ctx.strokeStyle = `rgba(220,243,74,${0.9 * (1 - u) * (0.35 + pow * 0.65)})`;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, rx, ry, 0, 0, TAU);
-  ctx.stroke();
-  ctx.fillStyle = `rgba(244,242,234,${0.75 * (1 - u) * pow})`;
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * TAU + 0.4;
-    const dx = Math.cos(a) * r * (0.8 + 2.6 * e);
-    const dy = -Math.abs(Math.sin(a)) * r * 1.6 * 4 * u * (1 - u) * pow;
-    ctx.beginPath();
-    ctx.arc(dx, dy, Math.max(0.4, 2 * (1 - u)), 0, TAU);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-/** Paddle strike: sharp flash ring plus a few speed lines fanning back from the launch direction. */
-export function drawFlash(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, since: number, ang: number, vh: number) {
-  const life = 0.09 * vh;
+/** Dust ring and specks on a floor impact, or a spark burst on the paddle hit. */
+export function drawImpact(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, since: number, pow: number) {
+  const life = 0.42;
   if (since > life) return;
   const u = since / life;
   const e = 1 - Math.pow(1 - u, 3);
+  if (pow < 0) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = `rgba(255,255,255,${0.9 * (1 - u)})`;
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 7; i++) {
+      const a = -1.2 + (i / 6) * 2.4 - 0.2;
+      const r0 = r * (1.2 + e * 1.2);
+      const r1 = r0 + r * (0.8 - u * 0.6);
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+  const rx = r * (0.9 + 2.9 * e * (0.5 + pow * 0.5));
+  const ry = rx * 0.2;
   ctx.save();
   ctx.translate(x, y);
-  ctx.lineCap = "round";
-  ctx.strokeStyle = `rgba(255,255,255,${0.95 * (1 - u)})`;
-  ctx.lineWidth = 3.2 * (1 - u) + 0.8;
+  ctx.lineWidth = 2.2 * (1 - u) + 0.6;
+  ctx.strokeStyle = `rgba(220,243,74,${0.85 * (1 - u) * (0.4 + pow)})`;
   ctx.beginPath();
-  ctx.arc(0, 0, r * (1.15 + 1.9 * e), 0, TAU);
+  ctx.ellipse(0, 0, rx, ry, 0, 0, TAU);
   ctx.stroke();
-  ctx.strokeStyle = `rgba(220,243,74,${0.9 * (1 - u)})`;
-  ctx.lineWidth = 2 * (1 - u) + 0.6;
-  ctx.beginPath();
-  ctx.arc(0, 0, r * (0.9 + 1.2 * e), 0, TAU);
-  ctx.stroke();
-  ctx.strokeStyle = `rgba(244,242,234,${0.85 * (1 - u)})`;
-  ctx.lineWidth = 2.4 * (1 - u) + 0.6;
+  ctx.fillStyle = `rgba(244,242,234,${0.7 * (1 - u)})`;
   for (let i = 0; i < 6; i++) {
-    const a = ang + Math.PI + (i - 2.5) * 0.28;
-    const r0 = r * (1.3 + e * 1.1);
-    const r1 = r0 + r * (1.5 - u * 1.0) * (i % 2 ? 0.75 : 1);
+    const a = (i / 6) * TAU + 0.4;
+    const dx = Math.cos(a) * r * (0.8 + 2.4 * e);
+    const dy = -Math.abs(Math.sin(a)) * r * 1.4 * 4 * u * (1 - u) * pow;
     ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
-    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
-    ctx.stroke();
+    ctx.arc(dx, dy, Math.max(0.4, 1.8 * (1 - u)), 0, TAU);
+    ctx.fill();
   }
   ctx.restore();
 }
 
-export function drawTrail(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BallState) {
-  if (st.speed < 2.2 || st.squash > 0.002) return;
-  const f = clamp((st.speed - 2.2) / 2.2, 0, 1);
-  const dx = Math.cos(st.sAng);
-  const dy = Math.sin(st.sAng);
+export function drawTrail(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, vx: number, vy: number) {
+  const sp = Math.hypot(vx, vy);
+  if (sp < 700) return;
+  const f = clamp((sp - 700) / 1500, 0, 1);
   ctx.save();
   ctx.lineCap = "round";
   for (let k = 3; k >= 1; k--) {
-    const len = r * (0.9 + 0.8 * f) * k;
+    const dt = 0.011 * k * (0.6 + f * 0.6);
     ctx.strokeStyle = `rgba(220,243,74,${0.2 * f * (1 - (k - 1) / 3.2)})`;
-    ctx.lineWidth = r * (1.85 - k * 0.3);
+    ctx.lineWidth = r * (1.85 - k * 0.25);
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    ctx.lineTo(cx - dx * len, cy - dy * len);
+    ctx.lineTo(cx - vx * dt, cy - vy * dt);
     ctx.stroke();
   }
   ctx.restore();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Paddle. Drawn face-on in INCHES (the caller scales by px/inch). Origin = grip, -y = toward the
-// face. Total length 16.5 in: handle 5, face 11.5 tall x 7.5 wide.
-// ---------------------------------------------------------------------------------------------
-
+/** Side-profile paddle: grip + court-blue head. Local +x runs away from the pivot, +y is the striking face. */
 function facePath(ctx: CanvasRenderingContext2D) {
   ctx.beginPath();
   ctx.moveTo(-0.72, -2.9);
@@ -261,29 +220,8 @@ function handlePath(ctx: CanvasRenderingContext2D) {
   ctx.closePath();
 }
 
-function drawMark(ctx: CanvasRenderingContext2D) {
-  // abstract "DY": a D and a Y built from strokes
-  ctx.save();
-  ctx.translate(-1.55, -12.1);
-  ctx.strokeStyle = "#f4f2ea";
-  ctx.lineWidth = 0.2;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(0, -0.55);
-  ctx.lineTo(0, 0.55);
-  ctx.moveTo(0, -0.55);
-  ctx.bezierCurveTo(0.95, -0.55, 0.95, 0.55, 0, 0.55);
-  ctx.moveTo(1.5, -0.55);
-  ctx.lineTo(2.0, 0.05);
-  ctx.lineTo(2.5, -0.55);
-  ctx.moveTo(2.0, 0.05);
-  ctx.lineTo(2.0, 0.55);
-  ctx.stroke();
-  ctx.restore();
-}
-
 function paddleBody(ctx: CanvasRenderingContext2D, yaw: number) {
+  const DPR = ctx.canvas.clientWidth ? ctx.canvas.width / ctx.canvas.clientWidth : 1;
   const cyw = Math.max(0.12, Math.cos(yaw));
   const side = Math.sin(yaw);
   const depth = 0.62; // paddle core thickness, inches
@@ -377,7 +315,6 @@ function paddleBody(ctx: CanvasRenderingContext2D, yaw: number) {
   ctx.bezierCurveTo(1.7, -6.0, -1.2, -4.0, -4, -2.4);
   ctx.closePath();
   ctx.fill();
-  drawMark(ctx);
   // sheen
   const sg = ctx.createLinearGradient(-3.8, -14.5, 1.5, -6);
   sg.addColorStop(0, "rgba(255,255,255,0.3)");
@@ -408,33 +345,27 @@ function paddleBody(ctx: CanvasRenderingContext2D, yaw: number) {
   ctx.restore();
 }
 
-function paddleGhost(ctx: CanvasRenderingContext2D, yaw: number, a: number) {
+/**
+ * Pickleball paddle, face-on: shield face with edge guard and swoosh, short wrapped handle.
+ * Drawn in inches (face 7.5 x 11.6 in, ~16.5 in long) and fitted onto the swing geometry from
+ * ball-path: the grip end sits on the pivot and the face centre lands where the ball is struck.
+ */
+export function drawPaddle(ctx: CanvasRenderingContext2D, px: number, py: number, angle: number, geom: PaddleGeom) {
+  const BUTT_Y = 2.25; // butt cap, inches (paddle drawn upright, face toward -y)
+  const FACE_CENTRE_Y = -8.7;
+  const strike = geom.handle + geom.head / 2; // pivot -> where the ball is struck
+  // The face is far wider than the old side-on blade: shrink it on narrow screens, keeping the
+  // face centre on the strike point so the ball's path is unchanged.
+  const vw = ctx.canvas.clientWidth || 1440;
+  const k = clamp((vw - 200) / 700, 0.62, 1);
+  const inch = (strike / (BUTT_Y - FACE_CENTRE_Y)) * k;
   ctx.save();
-  ctx.scale(Math.max(0.12, Math.cos(yaw)), 1);
-  facePath(ctx);
-  ctx.fillStyle = `rgba(58,119,196,${a})`;
-  ctx.fill();
-  ctx.fillStyle = `rgba(220,243,74,${a * 0.5})`;
-  ctx.fillRect(-0.7, -3.4, 1.4, 4.8);
+  ctx.translate(px, py);
+  ctx.rotate(angle + Math.PI / 2); // swing axis (+x) becomes the paddle's long axis (-y)
+  ctx.translate(0, -strike * (1 - k));
+  ctx.scale(inch, inch);
+  ctx.translate(0, -BUTT_Y);
+  paddleBody(ctx, 0);
   ctx.restore();
 }
 
-export function drawPaddle(ctx: CanvasRenderingContext2D, px: number, py: number, inch: number, st: BallState, ghosts = true) {
-  if (ghosts) {
-    for (let g = 2; g >= 0; g--) {
-      if (st.ghostA[g] < 0.01) continue;
-      ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate(st.ghost[g]);
-      ctx.scale(inch, inch);
-      paddleGhost(ctx, st.yaw, st.ghostA[g]);
-      ctx.restore();
-    }
-  }
-  ctx.save();
-  ctx.translate(px, py);
-  ctx.rotate(st.th);
-  ctx.scale(inch, inch);
-  paddleBody(ctx, st.yaw);
-  ctx.restore();
-}

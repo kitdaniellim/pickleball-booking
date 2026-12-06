@@ -30,10 +30,9 @@ export function Hero() {
           <NextOpenCard className="relative lg:absolute lg:bottom-10 lg:left-2 lg:w-[22rem]" />
         </div>
       </div>
-      {/* paddle stage: the ball canvas draws the paddle here; the faint baseline is the serve floor */}
-      <div data-ball-paddle aria-hidden className="relative mx-auto min-h-[200px] w-full max-w-6xl flex-1">
-        <span data-ball-floor className="absolute inset-x-4 bottom-9 h-px bg-paper/20" />
-      </div>
+      {/* paddle stage: the ball canvas draws the paddle here */}
+      <div data-ball-paddle aria-hidden className="mx-auto min-h-[200px] w-full max-w-6xl flex-1" />
+      <div data-ball-anchor className="h-[6px] w-full bg-paper" />
     </section>
   );
 }
