@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMemo } from "react";
 import { format } from "date-fns";
 import { useStore, useHydrated } from "@/lib/store";
-import { addDays, formatHour, formatPeso, fromISODate, slotsFor, todayISO } from "@/lib/schedule";
+import { addDays, clubNow, formatHour, formatPeso, fromISODate, slotsFor, todayISO } from "@/lib/schedule";
 
 interface Pick {
   iso: string;
@@ -23,7 +23,7 @@ export function Availability() {
 
   const picks = useMemo<Pick[]>(() => {
     if (!hydrated) return [];
-    const now = new Date();
+    const now = clubNow();
     const start = todayISO();
     const out: Pick[] = [];
     const days = Math.min(settings.bookingWindowDays, 14);

@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { brand } from "./brand";
-import { addDays, isRangeOpen, makeRef, priceFor, todayISO, uid } from "./schedule";
+import { addDays, clubNow, fromISODate, isRangeOpen, makeRef, priceFor, todayISO, uid } from "./schedule";
 import type { Block, Booking, PaymentStatus, Settings, BookingStatus } from "./types";
 
 /**
@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   maxHours: 3,
   bookingWindowDays: 14,
   maxPlayers: 4,
+  maxActivePerPhone: 2,
 };
 
 export interface NewBooking {
@@ -88,6 +89,29 @@ function seed(settings: Settings): Booking[] {
   ];
 }
 
+/** Last 10 digits, so "0917 123 4567", "+63 917 123 4567" and "09171234567" all match. */
+export const phoneKey = (phone: string) => phone.replace(/\D/g, "").slice(-10);
+
+/** Start of a booking on the club's wall clock (comparable with clubNow()). */
+const startOf = (b: Pick<Booking, "date" | "startHour">) => {
+  const d = fromISODate(b.date);
+  d.setHours(b.startHour);
+  return d.getTime();
+};
+
+const isUpcoming = (b: Booking, now = clubNow().getTime()) => b.status === "confirmed" && startOf(b) > now;
+
+/**
+ * Demo data goes stale: it is seeded once and persisted, so after a few days every sample booking is in
+ * the past and the admin looks empty. If no sample booking is upcoming, re-seed the samples relative to
+ * today. The client's own bookings (`mine`) are always kept.
+ */
+function refreshDemo(bookings: Booking[], settings: Settings): Booking[] | null {
+  const samples = bookings.filter((b) => !b.mine);
+  if (samples.some((b) => isUpcoming(b))) return null;
+  return [...bookings.filter((b) => b.mine), ...seed(settings)];
+}
+
 const initial = () => ({
   settings: DEFAULT_SETTINGS,
   bookings: seed(DEFAULT_SETTINGS),
@@ -105,6 +129,13 @@ export const useStore = create<State>()(
         if (nb.hours < 1 || nb.hours > settings.maxHours) return { ok: false, error: `Bookings are 1 to ${settings.maxHours} hours.` };
         if (!isRangeOpen(settings, nb.date, nb.startHour, nb.hours, bookings, blocks))
           return { ok: false, error: "Someone just took that time. Pick another slot." };
+        const key = phoneKey(nb.phone);
+        const held = bookings.filter((b) => phoneKey(b.phone) === key && isUpcoming(b)).length;
+        if (held >= settings.maxActivePerPhone)
+          return {
+            ok: false,
+            error: `This number already has ${held} upcoming booking${held === 1 ? "" : "s"}. Play or cancel one first, or message the court.`,
+          };
         const booking: Booking = {
           ...nb,
           id: uid(),
@@ -141,6 +172,16 @@ export const useStore = create<State>()(
       name: "dink-yard-v1",
       storage: createJSONStorage(() => localStorage),
       skipHydration: true,
+      // Older saves lack newer settings fields: fill them from the defaults.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<State>;
+        return { ...current, ...p, settings: { ...DEFAULT_SETTINGS, ...p.settings } };
+      },
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        const fresh = refreshDemo(state.bookings, state.settings);
+        if (fresh) useStore.setState({ bookings: fresh });
+      },
     },
   ),
 );

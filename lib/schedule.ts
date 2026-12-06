@@ -1,3 +1,4 @@
+import { brand } from "./brand";
 import type { Block, Booking, ISODate, Settings, Slot } from "./types";
 
 /** Pure scheduling helpers. No React, no store: easy to unit test and to move server-side later. */
@@ -20,7 +21,29 @@ export function addDays(iso: ISODate, n: number): ISODate {
   return toISODate(d);
 }
 
-export const todayISO = () => toISODate(new Date());
+const clubClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: brand.timezone,
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+  hourCycle: "h23",
+});
+
+/**
+ * "Now" on the club's wall clock (Asia/Manila), as a Date whose local fields read Manila time.
+ * Everything schedule-related compares against this, so a phone set to another timezone still
+ * sees the right "past" slots and cancel windows. Only compare it with dates built from local
+ * fields (fromISODate, new Date(y, m, d, h)), never with real UTC instants.
+ */
+export function clubNow(): Date {
+  const parts = Object.fromEntries(clubClock.formatToParts(new Date()).map((p) => [p.type, p.value]));
+  return new Date(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+}
+
+export const todayISO = () => toISODate(clubNow());
 
 /** 18 -> "6:00 PM", 18.5 not supported (whole-hour slots). */
 export function formatHour(h: number): string {
@@ -65,7 +88,7 @@ export function slotsFor(
   iso: ISODate,
   bookings: Booking[],
   blocks: Block[],
-  now: Date = new Date(),
+  now: Date = clubNow(),
 ): Slot[] {
   const today = toISODate(now);
   const live = bookings.filter((b) => b.date === iso && b.status !== "cancelled");

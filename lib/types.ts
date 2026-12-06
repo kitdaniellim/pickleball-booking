@@ -58,6 +58,8 @@ export interface Settings {
   /** how many days ahead clients can book */
   bookingWindowDays: number;
   maxPlayers: number;
+  /** upcoming confirmed bookings one phone number may hold at once (no-show guard while payment is on-site) */
+  maxActivePerPhone: number;
 }
 
 export type SlotState = "open" | "booked" | "blocked" | "past";

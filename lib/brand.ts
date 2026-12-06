@@ -8,6 +8,4 @@ export const brand = {
   address: "Court opening soon · exact address TBA",
   currency: "PHP",
   timezone: "Asia/Manila",
-  /** MVP-only admin gate. Replaced by Supabase Auth later. */
-  adminPin: "1234",
 } as const;

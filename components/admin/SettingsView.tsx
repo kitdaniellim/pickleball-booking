@@ -47,6 +47,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
     else if (n("maxHours") > n("closeHour") - n("openHour")) e.maxHours = "Longer than open hours.";
     if (!Number.isInteger(n("bookingWindowDays")) || n("bookingWindowDays") < 1) e.bookingWindowDays = "At least 1 day.";
     if (!Number.isInteger(n("maxPlayers")) || n("maxPlayers") < 1) e.maxPlayers = "At least 1.";
+    if (!Number.isInteger(n("maxActivePerPhone")) || n("maxActivePerPhone") < 1) e.maxActivePerPhone = "At least 1.";
     setErrors(e);
     if (Object.keys(e).length) {
       toast("Fix the highlighted fields", "error");
@@ -63,6 +64,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
       maxHours: n("maxHours"),
       bookingWindowDays: n("bookingWindowDays"),
       maxPlayers: n("maxPlayers"),
+      maxActivePerPhone: n("maxActivePerPhone"),
     });
     toast("Settings saved");
   }
@@ -114,6 +116,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
           {field("maxHours", "Max hours per booking", { suffix: "hr" })}
           {field("bookingWindowDays", "Booking window", { suffix: "days" })}
           {field("maxPlayers", "Max players", { suffix: "players" })}
+          {field("maxActivePerPhone", "Upcoming bookings per number", { suffix: "max" })}
           <p className="text-[13px] text-muted md:col-span-2">Weekends are peak all day. Changes apply to new bookings only.</p>
         </section>
 

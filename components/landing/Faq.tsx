@@ -9,7 +9,7 @@ const faqs = [
   },
   {
     q: "Can I cancel?",
-    a: "Yes. Cancel from My bookings any time before your slot and the hour goes back on the schedule.",
+    a: "Yes. Cancel from My bookings up to 2 hours before your slot and the hour goes back on the schedule. Closer than that, message the court.",
   },
 ];
 

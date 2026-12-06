@@ -2,18 +2,19 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStore } from "@/lib/store";
+import { clubNow } from "@/lib/schedule";
 
 const STORE_KEY = "dink-yard-v1";
 
 /** Current time, refreshed every 30s and whenever another tab writes the store (so slots stay live). */
 export function useLiveNow() {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => clubNow());
   useEffect(() => {
-    const tick = setInterval(() => setNow(new Date()), 30_000);
+    const tick = setInterval(() => setNow(clubNow()), 30_000);
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== STORE_KEY) return;
       void useStore.persist.rehydrate();
-      setNow(new Date());
+      setNow(clubNow());
     };
     window.addEventListener("storage", onStorage);
     return () => {
@@ -21,7 +22,7 @@ export function useLiveNow() {
       window.removeEventListener("storage", onStorage);
     };
   }, []);
-  return [now, () => setNow(new Date())] as const;
+  return [now, () => setNow(clubNow())] as const;
 }
 
 export function useMediaQuery(query: string) {
