@@ -1,6 +1,9 @@
 "use client";
 
-interface Props {
+import { useState } from "react";
+import { Lock } from "lucide-react";
+
+export interface DurationProps {
   maxHours: number;
   /** longest bookable run from the chosen start; 0 when nothing is chosen */
   available: number;
@@ -8,45 +11,68 @@ interface Props {
   onChange: (hours: number) => void;
 }
 
-export function DurationControl({ maxHours, available, value, onChange }: Props) {
+/** Lives inside the dark summary, next to the total it changes. Folds away when no time is chosen. */
+export function DurationControl({ maxHours, available, value, onChange }: DurationProps) {
+  const open = available > 0;
+  // keep showing the last real choice while the panel folds shut
+  const [last, setLast] = useState({ available, value });
+  if (open && (last.available !== available || last.value !== value)) setLast({ available, value });
+  const shown = open ? { available, value } : last;
   const options = Array.from({ length: maxHours }, (_, i) => i + 1);
-  const idle = available === 0;
+
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = Math.min(available, Math.max(1, value + step));
+    onChange(next);
+    e.currentTarget.querySelectorAll<HTMLButtonElement>("[role=radio]")[next - 1]?.focus();
+  };
+
   return (
-    <div>
-      <div
-        role="radiogroup"
-        aria-label="Duration"
-        className="relative grid rounded-full bg-paper-2 p-1 ring-1 ring-inset ring-line"
-        style={{ gridTemplateColumns: `repeat(${maxHours}, minmax(0, 1fr))` }}
-      >
-        <span
-          aria-hidden
-          className={`absolute inset-y-1 left-1 rounded-full bg-ink transition-[transform,opacity] duration-300 ease-out ${idle ? "opacity-0" : "opacity-100"}`}
-          style={{ width: `calc((100% - 0.5rem) / ${maxHours})`, transform: `translateX(${(Math.max(value, 1) - 1) * 100}%)` }}
-        />
-        {options.map((n) => {
-          const ok = n <= available;
-          const active = !idle && n === value;
-          return (
-            <button
-              key={n}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={!ok}
-              onClick={() => onChange(n)}
-              className={`relative z-10 min-h-11 rounded-full px-3 text-[15px] font-semibold transition-colors duration-200 disabled:cursor-not-allowed ${
-                active ? "text-paper" : ok ? "text-ink" : "text-muted/50 line-through decoration-1"
-              }`}
-            >
-              {n} {n === 1 ? "hour" : "hours"}
-            </button>
-          );
-        })}
+    <div
+      inert={!open}
+      className={`grid transition-[grid-template-rows,opacity] duration-[280ms] ease-[var(--ease-out-quint)] ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
+    >
+      <div className="@container -mx-1.5 min-h-0 overflow-hidden px-1.5">
+        <div
+          role="radiogroup"
+          aria-label="Duration"
+          onKeyDown={onKey}
+          className="relative my-1 grid rounded-full bg-paper/10 p-0.5"
+          style={{ gridTemplateColumns: `repeat(${maxHours}, minmax(0, 1fr))` }}
+        >
+          <span
+            aria-hidden
+            className="absolute inset-y-0.5 left-0.5 rounded-full bg-paper transition-transform duration-300 ease-[var(--ease-out-quint)]"
+            style={{ width: `calc((100% - 0.25rem) / ${maxHours})`, transform: `translateX(${(Math.max(shown.value, 1) - 1) * 100}%)` }}
+          />
+          {options.map((n) => {
+            const ok = n <= shown.available;
+            const active = n === shown.value;
+            const name = `${n} ${n === 1 ? "hour" : "hours"}`;
+            return (
+              <button
+                key={n}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={ok ? name : `${name}, not available`}
+                tabIndex={active ? 0 : -1}
+                disabled={!ok}
+                onClick={() => onChange(n)}
+                className={`relative z-10 flex min-h-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-1 text-[15px] font-semibold tabular-nums transition-[color,scale] duration-200 enabled:active:scale-[0.96] disabled:cursor-not-allowed ${
+                  active ? "text-ink" : ok ? "text-paper" : "text-paper/45"
+                }`}
+              >
+                {!ok && <Lock className="size-3.5 shrink-0" aria-hidden />}
+                {n} <span className="hidden @min-[17rem]:inline">{n === 1 ? "hour" : "hours"}</span>
+                <span className="-ml-0.5 @min-[17rem]:hidden">h</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
-      <p className="mt-2 min-h-5 text-sm text-muted" aria-live="polite">
-        {idle ? "Pick a start time to choose how long." : available < maxHours ? `Up to ${available} ${available === 1 ? "hour" : "hours"} from this start. Something is booked after.` : " "}
-      </p>
     </div>
   );
 }

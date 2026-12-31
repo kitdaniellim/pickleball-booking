@@ -1,6 +1,7 @@
 "use client";
 
 import type { RefObject } from "react";
+import Link from "next/link";
 import { Banknote, CreditCard, Minus, Plus, Smartphone } from "lucide-react";
 import { formatPhone } from "./phone";
 import { PAYMENT_OPTIONS } from "./payment-options";
@@ -22,25 +23,29 @@ interface Props {
   errors: DetailErrors;
   showErrors: boolean;
   maxPlayers: number;
+  /** set when this number can't take another booking: shown at once */
+  limit: string | null;
   nameRef: RefObject<HTMLInputElement | null>;
   phoneRef: RefObject<HTMLInputElement | null>;
   onChange: (patch: Partial<Details>) => void;
   onBlurField: (f: "name" | "phone") => void;
   touched: { name: boolean; phone: boolean };
+  /** Enter in a field does what the main button does */
+  onSubmit: () => void;
 }
 
 const inputCls =
   "min-h-12 w-full rounded-xl bg-white px-4 text-base text-ink ring-1 ring-inset ring-line outline-none transition-shadow placeholder:text-muted/60 focus:ring-2 focus:ring-ink";
 
-function Field({ label, error, children, htmlFor }: { label: string; error: string | null; children: React.ReactNode; htmlFor: string }) {
+function Field({ label, error, children, htmlFor }: { label: string; error: React.ReactNode; children: React.ReactNode; htmlFor: string }) {
   return (
     <div>
       <label htmlFor={htmlFor} className="mb-1.5 block text-sm font-semibold">
         {label}
       </label>
       {children}
-      <p id={`${htmlFor}-msg`} role={error ? "alert" : undefined} className={`mt-1.5 min-h-5 text-sm ${error ? "text-danger" : "text-transparent"}`}>
-        {error ?? " "}
+      <p id={`${htmlFor}-msg`} aria-live="polite" className="mt-1.5 min-h-5 text-sm leading-5 text-danger">
+        {error}
       </p>
     </div>
   );
@@ -48,18 +53,37 @@ function Field({ label, error, children, htmlFor }: { label: string; error: stri
 
 const ICONS = { onsite: Banknote, gcash: Smartphone, card: CreditCard } as const;
 
-export function DetailsForm({ value, errors, showErrors, maxPlayers, nameRef, phoneRef, onChange, onBlurField, touched }: Props) {
-  const nameErr = (showErrors || touched.name) && errors.name ? errors.name : null;
-  const phoneErr = (showErrors || touched.phone) && errors.phone ? errors.phone : null;
+export function DetailsForm({ value, errors, showErrors, maxPlayers, nameRef, phoneRef, onChange, onBlurField, touched, onSubmit, limit }: Props) {
+  // leaving a field empty is not a mistake yet: blur only reports what was actually typed
+  const nameErr = (showErrors || (touched.name && value.name.trim())) && errors.name ? errors.name : null;
+  const phoneErr = limit ? (
+    <>
+      {limit}{" "}
+      <Link href="/my-bookings" className="inline-block whitespace-nowrap py-2 font-semibold text-ink underline underline-offset-2 -my-2">
+        My bookings
+      </Link>
+    </>
+  ) : (showErrors || (touched.phone && value.phone.trim())) && errors.phone ? (
+    errors.phone
+  ) : null;
+  const enter = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    onSubmit();
+  };
   return (
     <div className="space-y-1">
-      <div className="grid gap-x-4 sm:grid-cols-2">
+      <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
         <Field label="Name" htmlFor="bk-name" error={nameErr}>
           <input
             id="bk-name"
             ref={nameRef}
             value={value.name}
+            name="name"
             autoComplete="name"
+            autoCapitalize="words"
+            aria-required
+            onKeyDown={enter}
             placeholder="Juan dela Cruz"
             aria-invalid={!!nameErr}
             aria-describedby="bk-name-msg"
@@ -74,26 +98,30 @@ export function DetailsForm({ value, errors, showErrors, maxPlayers, nameRef, ph
             ref={phoneRef}
             value={value.phone}
             type="tel"
-            inputMode="numeric"
+            name="tel"
+            inputMode="tel"
             autoComplete="tel"
+            aria-required
+            onKeyDown={enter}
             placeholder="09XX XXX XXXX"
             aria-invalid={!!phoneErr}
             aria-describedby="bk-phone-msg"
-            onChange={(e) => onChange({ phone: formatPhone(e.target.value) })}
-            onBlur={() => onBlurField("phone")}
+            onChange={(e) => onChange({ phone: e.target.value })}
+            onBlur={() => {
+              const tidy = formatPhone(value.phone);
+              if (tidy !== value.phone) onChange({ phone: tidy });
+              onBlurField("phone");
+            }}
             className={`${inputCls} ${phoneErr ? "ring-2 ring-danger" : ""}`}
           />
         </Field>
       </div>
 
-      <div className="flex items-center justify-between gap-4 rounded-xl bg-white p-2 pl-4 ring-1 ring-inset ring-line">
-        <div>
-          <p id="bk-players" className="text-sm font-semibold">
-            Players
-          </p>
-          <p className="text-xs text-muted">Up to {maxPlayers}</p>
-        </div>
-        <div role="group" aria-labelledby="bk-players" className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl bg-white p-2 pl-4 ring-1 ring-inset ring-line">
+        <p id="bk-players" className="text-sm font-semibold">
+          Players
+        </p>
+        <div role="group" aria-labelledby="bk-players" className="ml-auto flex items-center gap-1">
           <button
             type="button"
             aria-label="One fewer player"
@@ -103,7 +131,7 @@ export function DetailsForm({ value, errors, showErrors, maxPlayers, nameRef, ph
           >
             <Minus className="size-5" aria-hidden />
           </button>
-          <span className="w-9 text-center font-display text-3xl font-bold leading-none" aria-live="polite">
+          <span className="w-9 text-center font-display text-3xl font-bold tabular-nums leading-none" aria-live="polite">
             {value.players}
           </span>
           <button
@@ -127,7 +155,7 @@ export function DetailsForm({ value, errors, showErrors, maxPlayers, nameRef, ph
           value={value.notes}
           maxLength={200}
           rows={2}
-          placeholder="Anything the court should know"
+          autoComplete="off"
           onChange={(e) => onChange({ notes: e.target.value })}
           className={`${inputCls} resize-none py-3`}
         />
@@ -152,10 +180,7 @@ export function DetailsForm({ value, errors, showErrors, maxPlayers, nameRef, ph
                 } disabled:cursor-not-allowed`}
               >
                 <Icon className="size-5 shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-semibold leading-tight">{o.label}</span>
-                  {o.enabled && <span className="mt-0.5 block text-xs leading-snug text-muted">{o.note}</span>}
-                </span>
+                <span className="min-w-0 flex-1 text-[15px] font-semibold leading-tight">{o.label}</span>
                 {!o.enabled && <span className="rounded-full bg-paper-2 px-2 py-1 text-[11px] font-bold uppercase tracking-wide">Soon</span>}
               </button>
             );

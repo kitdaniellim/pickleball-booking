@@ -4,14 +4,13 @@ import type { PaymentMethod } from "@/lib/types";
 export interface PaymentOption {
   id: PaymentMethod;
   label: string;
-  note: string;
   enabled: boolean;
 }
 
 export const PAYMENT_OPTIONS: PaymentOption[] = [
-  { id: "onsite", label: "Pay at the court", note: "Settle in cash or on your phone when you arrive.", enabled: true },
-  { id: "gcash", label: "GCash", note: "Soon", enabled: false },
-  { id: "card", label: "Card", note: "Soon", enabled: false },
+  { id: "onsite", label: "Pay at the court", enabled: true },
+  { id: "gcash", label: "GCash", enabled: false },
+  { id: "card", label: "Card", enabled: false },
 ];
 
 export const DEFAULT_PAYMENT: PaymentMethod = "onsite";
