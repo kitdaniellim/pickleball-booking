@@ -15,9 +15,15 @@ const barlowCondensed = Barlow_Condensed({
   weight: ["500", "600", "700", "800"],
 });
 
+const site = process.env.NEXT_PUBLIC_SITE_URL;
+const description = `Pickleball in ${brand.city}. Pick an hour and the court is yours.`;
+
 export const metadata: Metadata = {
+  ...(site ? { metadataBase: new URL(site) } : {}),
   title: { default: `${brand.name} · Pickleball court booking`, template: `%s · ${brand.name}` },
-  description: `Book the court at ${brand.name}. Pick a time, show up, play.`,
+  description,
+  openGraph: { type: "website", siteName: brand.name, title: `${brand.name} · Pickleball in ${brand.city}`, description },
+  twitter: { card: "summary_large_image" },
   applicationName: brand.name,
   appleWebApp: { capable: true, title: brand.name, statusBarStyle: "black-translucent" },
   formatDetection: { telephone: false },
@@ -32,7 +38,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${barlow.variable} ${barlowCondensed.variable} antialiased`}>
+    <html lang="en-PH" className={`${barlow.variable} ${barlowCondensed.variable} antialiased`}>
       <body className="min-h-dvh">{children}</body>
     </html>
   );

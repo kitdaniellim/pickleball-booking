@@ -1,38 +1,32 @@
-import Link from "next/link";
 import { brand } from "@/lib/brand";
-import { buttonClass } from "@/components/ui/Button";
+import { BookNext } from "./BookNext";
+import { FromPrice } from "./FromPrice";
 import { HeroCourt } from "./HeroCourt";
-import { NextOpenCard } from "./NextOpenCard";
 
 export function Hero() {
   return (
-    <section className="relative isolate flex min-h-svh flex-col overflow-hidden bg-ink text-paper">
-      <div className="mx-auto grid w-full max-w-6xl gap-8 px-4 pt-28 sm:pt-32 lg:grid-cols-[1.15fr_1fr] lg:gap-6 lg:pt-36">
-        <div>
-          <p className="font-display text-lg font-semibold uppercase tracking-[0.18em] text-optic">
-            {brand.name} <span className="text-paper/40">/</span> {brand.city}
-          </p>
-          <h1 className="mt-3 max-w-3xl font-display text-[clamp(3.6rem,15.5vw,9.5rem)] font-bold uppercase leading-[0.86] tracking-tight lg:text-[clamp(5rem,8.6vw,8.5rem)]">
-            {brand.tagline}
-          </h1>
-          <p className="mt-5 max-w-md text-lg text-paper/75">Book an hourly slot, show up and play. Pay at the court.</p>
-          <div className="mt-7 flex flex-wrap gap-3">
-            <Link href="/book" className={buttonClass("primary", "lg")}>
-              Book a slot
-            </Link>
-            <Link href="/court" className={buttonClass("dark", "lg", "ring-1 ring-inset ring-paper/25 hover:bg-paper/10")}>
-              Preview the court
-            </Link>
-          </div>
-        </div>
-        <div className="relative lg:min-h-[34rem]">
-          <HeroCourt className="absolute inset-0 hidden lg:block" />
-          <NextOpenCard className="relative lg:absolute lg:bottom-10 lg:left-2 lg:w-[22rem]" />
-        </div>
+    <section className="relative isolate flex [--h1:clamp(4rem,19vw,8rem)] lg:[--h1:clamp(5.5rem,9vw,9rem)] min-h-svh flex-col overflow-hidden bg-ink text-paper lg:min-h-[max(100svh,44rem)]">
+      {/* wide screens: the picture starts where the headline ends (4em of it), whatever the width */}
+      <HeroCourt className="absolute -z-10 hidden lg:left-[calc(max(1rem,50%-36rem)+4.15*var(--h1))] lg:top-[4.75rem] lg:block lg:w-[min(56rem,64vw)]" />
+      <div className="mx-auto w-full max-w-6xl px-4 pt-28 sm:pt-32 lg:pt-[clamp(8rem,20vh,11rem)] xl:px-0">
+        <h1 className="font-display text-[length:var(--h1)] font-bold uppercase leading-[0.84] tracking-tight">
+          One court.
+          <br />
+          Your hour.
+        </h1>
+        <p className="mt-5 text-lg text-paper/85 sm:text-xl">
+          Pickleball in {brand.city}, from <FromPrice /> an hour.
+        </p>
+        <BookNext className="mt-7" />
       </div>
-      {/* paddle stage: the ball canvas draws the paddle here */}
-      <div data-ball-paddle aria-hidden className="mx-auto min-h-[200px] w-full max-w-6xl flex-1" />
-      <div data-ball-anchor className="h-[6px] w-full bg-paper" />
+      {/* phones and tablets: it hangs from the button down, behind the paddle */}
+      <div className="relative -z-10 h-0 lg:hidden">
+        <HeroCourt className="absolute left-[-3.9rem] top-1 w-[36rem] sm:left-auto sm:right-[-3rem] sm:w-[44rem]" />
+      </div>
+      {/* The overlay canvas draws the paddle here. Pressing it bats the ball into the air. */}
+      <div data-ball-paddle className="relative mx-auto min-h-[15rem] w-full max-w-6xl flex-1">
+        <button type="button" data-ball-tap aria-label="Bat the ball" className="absolute inset-y-0 left-0 w-3/5 max-w-[26rem] cursor-pointer rounded-3xl lg:w-3/5 lg:max-w-none" />
+      </div>
     </section>
   );
 }

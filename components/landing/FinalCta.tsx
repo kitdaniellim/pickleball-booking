@@ -1,21 +1,31 @@
-import Link from "next/link";
-import { buttonClass } from "@/components/ui/Button";
-import { CourtLines } from "./CourtLines";
+import { BookNext } from "./BookNext";
+import { OpenHours } from "./OpenHours";
+
+const facts: [string, string][] = [
+  ["Pay", "Cash at the court. GCash and cards soon."],
+  ["Bring", "Your paddle, court shoes, water. Balls are here."],
+  ["Cancel", "Up to 2 hours before."],
+];
 
 export function FinalCta() {
   return (
-    <section className="relative isolate flex flex-col gap-20 overflow-hidden bg-court-deep px-4 pb-16 pt-20 text-paper sm:pb-20">
-      <CourtLines className="absolute inset-0 -z-10 h-full w-full text-paper/[0.08]" />
-      <div className="mx-auto w-full max-w-6xl">
-        <h2 className="max-w-2xl font-display text-[clamp(3rem,12vw,7rem)] font-bold uppercase leading-[0.88] tracking-tight">
-          The court is open. Take an hour.
+    <section className="relative isolate overflow-hidden bg-court-deep px-4 pb-20 pt-14 text-paper sm:pb-24 sm:pt-24">
+      <div className="mx-auto grid max-w-6xl gap-x-16 gap-y-10 lg:grid-cols-[1.1fr_1fr] lg:items-start">
+        <h2 className="font-display text-[clamp(3.4rem,14vw,7rem)] font-bold uppercase leading-[0.86] tracking-tight">
+          <OpenHours />
+          <br />
+          every day
         </h2>
-      </div>
-      <div className="mx-auto w-full max-w-6xl">
-        <div data-ball-anchor="rest" className="w-full sm:w-fit">
-          <Link href="/book" className={buttonClass("primary", "lg", "w-full sm:min-w-64")}>
-            Book the court
-          </Link>
+        <dl data-ball-anchor className="border-t-2 border-paper lg:row-span-2">
+          {facts.map(([k, v]) => (
+            <div key={k} className="flex items-baseline gap-5 border-b border-paper/20 py-4">
+              <dt className="w-20 shrink-0 font-display text-2xl font-bold uppercase leading-none">{k}</dt>
+              <dd className="text-pretty text-lg text-paper/85">{v}</dd>
+            </div>
+          ))}
+        </dl>
+        <div data-ball-anchor="rest" className="mt-14 w-full sm:w-fit lg:mt-20">
+          <BookNext className="w-full sm:w-[21rem]" />
         </div>
       </div>
     </section>

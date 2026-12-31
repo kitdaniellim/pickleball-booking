@@ -1,8 +1,9 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { LinkButton } from "@/components/ui/Button";
+import { Maximize2 } from "lucide-react";
 import { CourtSkeleton } from "@/components/court/CourtSkeleton";
 
 const CourtPreview = dynamic(() => import("@/components/court/CourtPreview").then((m) => m.CourtPreview), {
@@ -10,11 +11,12 @@ const CourtPreview = dynamic(() => import("@/components/court/CourtPreview").the
   loading: () => <CourtSkeleton className="h-full w-full" />,
 });
 
+/** The section is a court seen from above: green surround, painted white line, blue surface. */
 export function CourtSection() {
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
 
-  // Do not fetch the three.js chunk until the box is within ~200px of the viewport (the box sits just below the fold, so a 600px margin would fetch it at load).
+  // The 3D scene mounts when the box is close to the screen, not before.
   useEffect(() => {
     const el = boxRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
@@ -35,25 +37,24 @@ export function CourtSection() {
   }, []);
 
   return (
-    <section className="bg-court px-4 py-16 text-paper sm:py-24">
-      <div className="mx-auto max-w-5xl">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
+    <section className="bg-turf p-2.5 text-paper sm:p-6">
+      <div data-ball-anchor className="relative border-4 border-paper bg-court px-3 pb-3 pt-12 sm:border-[6px] sm:px-8 sm:pb-8 sm:pt-20">
+        <span data-ball-anchor aria-hidden className="absolute inset-x-0 -bottom-1.5 block h-1.5" />
+        <div className="mx-auto max-w-6xl">
+          <div className="flex items-end justify-between gap-4 px-1">
             <h2 className="font-display text-[clamp(2.6rem,9vw,5rem)] font-bold uppercase leading-[0.9] tracking-tight">The court</h2>
-            <p className="mt-3 max-w-md text-paper/80">
-              Still being built. This is a 3D model, not a photo. Drag to look around.
-            </p>
+            <p className="pb-1 text-right text-paper/85">Opening soon</p>
           </div>
-          <LinkButton href="/court" variant="dark" className="self-start sm:self-auto">
-            Open full preview
-          </LinkButton>
-        </div>
-        <div
-          ref={boxRef}
-          data-ball-anchor
-          className="mt-8 aspect-[16/10] w-full overflow-hidden rounded-[1.25rem] bg-court-deep ring-1 ring-paper/20"
-        >
-          {near ? <CourtPreview className="h-full w-full" autoRotate /> : <CourtSkeleton className="h-full w-full" />}
+          <div ref={boxRef} data-ball-anchor className="relative mt-5 aspect-[4/5] w-full overflow-hidden bg-court-deep sm:mt-7 sm:aspect-[16/9]">
+            {near ? <CourtPreview className="h-full w-full" autoRotate /> : <CourtSkeleton className="h-full w-full" />}
+            <Link
+              href="/court"
+              aria-label="Open the 3D court"
+              className="absolute bottom-3 right-3 flex size-12 items-center justify-center rounded-full bg-ink text-optic transition-transform duration-200 active:scale-[0.94]"
+            >
+              <Maximize2 className="size-5" aria-hidden />
+            </Link>
+          </div>
         </div>
       </div>
     </section>

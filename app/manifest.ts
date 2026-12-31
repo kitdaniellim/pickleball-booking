@@ -9,7 +9,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: `${brand.name} · Pickleball court booking`,
     short_name: brand.name,
-    description: `Book the court at ${brand.name}. Pick a time, show up, play.`,
+    description: `Pickleball in ${brand.city}. Pick an hour and the court is yours.`,
     start_url: `${base}/`,
     scope: `${base}/`,
     display: "standalone",
