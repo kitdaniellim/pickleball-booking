@@ -77,8 +77,9 @@ export function viewPreset(view: CourtView, aspect: number): CamState {
   const fit = aspect >= 1.25 ? 1 : 1 + (1.25 - aspect) * 1.3;
   switch (view) {
     case "overview": {
-      const s: CamState = { tx: 0, ty: 0, tz: 0, theta: deg(150), phi: deg(57), logR: Math.log(64 * fit), fov: 36 };
-      return s;
+      // tall screens look down the length of the court, so it fills the frame instead of being cut at the sides
+      if (aspect < 0.95) return { tx: 0, ty: 0, tz: -2, theta: deg(162), phi: deg(46), logR: Math.log(118 - 34 * Math.max(0, aspect - 0.5)), fov: 36 };
+      return { tx: 0, ty: 0, tz: 0, theta: deg(150), phi: deg(57), logR: Math.log(64 * fit), fov: 36 };
     }
     case "baseline": {
       const s = fromEye([0, 5.6, -27], [0, 2.2, 3]);

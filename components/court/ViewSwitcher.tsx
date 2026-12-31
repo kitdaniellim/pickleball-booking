@@ -30,7 +30,7 @@ export function ViewSwitcher({
             aria-checked={on}
             onClick={() => onChange(v.id)}
             className={`cursor-pointer rounded-full font-display font-semibold uppercase tracking-wide transition-[background-color,color,transform] duration-200 ease-out active:scale-[0.97] ${
-              size === "md" ? "min-h-11 text-[15px]" : "min-h-9 px-2 text-[13px]"
+              size === "md" ? "min-h-11 text-[15px] max-[330px]:text-[13px]" : "min-h-9 px-2 text-[13px]"
             } ${on ? "bg-ink text-optic" : `${idle} hover:bg-ink/10`}`}
           >
             {v.label}

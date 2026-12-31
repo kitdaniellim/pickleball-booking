@@ -2,14 +2,14 @@
 
 import dynamic from "next/dynamic";
 import { useState } from "react";
-import { Rotate3d, Ruler } from "lucide-react";
-import { LinkButton } from "@/components/ui/Button";
+import { Moon, Rotate3d, Ruler, Sun } from "lucide-react";
 import { SiteNav } from "@/components/site/SiteNav";
 import { CourtSkeleton } from "@/components/court/CourtSkeleton";
 import { ViewSwitcher } from "@/components/court/ViewSwitcher";
 import type { CourtView } from "@/components/court/courtData";
-import { useHydrated, useStore } from "@/lib/store";
-import { formatHour } from "@/lib/schedule";
+import { useClubNight } from "@/components/court/useClubNight";
+import { BookNext } from "@/components/landing/BookNext";
+import { OpenHours } from "@/components/landing/OpenHours";
 import { brand } from "@/lib/brand";
 
 const CourtPreview = dynamic(() => import("@/components/court/CourtPreview").then((m) => m.CourtPreview), {
@@ -24,7 +24,7 @@ function Toggle({ on, onClick, icon, children }: { on: boolean; onClick: () => v
       role="switch"
       aria-checked={on}
       onClick={onClick}
-      className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4 text-[15px] font-semibold ring-1 ring-inset transition-[background-color,color,transform] duration-200 ease-out active:scale-[0.97] ${
+      className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 text-[15px] font-semibold ring-1 ring-inset transition-[background-color,color,transform] duration-200 ease-out active:scale-[0.97] ${
         on ? "bg-ink text-optic ring-ink" : "bg-transparent text-ink ring-ink/20 hover:bg-ink/5"
       }`}
     >
@@ -35,29 +35,21 @@ function Toggle({ on, onClick, icon, children }: { on: boolean; onClick: () => v
 }
 
 function Facts() {
-  const hydrated = useHydrated();
-  const settings = useStore((s) => s.settings);
-  const hours = hydrated ? `${formatHour(settings.openHour)} to ${formatHour(settings.closeHour)}, daily` : "Loading";
-  const rows: [string, string][] = [
-    ["Court", "20 × 44 ft, one regulation pickleball court"],
-    ["Surface", "Blue hard court, darker kitchen, green run-off"],
-    ["Lights", "4 LED poles for evening play"],
-    ["Open", hours],
+  const rows: [string, React.ReactNode][] = [
+    ["Court", "20 × 44 ft, full size"],
+    ["Surface", "Hard court, blue on green"],
+    ["Lights", "Four LED poles"],
+    ["Open", <OpenHours key="h" />],
   ];
   return (
-    <div>
-      <dl className="divide-y divide-line">
-        {rows.map(([k, v]) => (
-          <div key={k} className="flex gap-4 py-3">
-            <dt className="w-16 shrink-0 font-display text-sm font-semibold uppercase tracking-wide text-muted">{k}</dt>
-            <dd className={k === "Open" && !hydrated ? "text-muted" : ""}>{v}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="mt-2 rounded-2xl bg-paper-2 px-4 py-3 text-[15px] text-ink-2">
-        Under construction, photos soon. This 3D view is a preview of the layout.
-      </p>
-    </div>
+    <dl className="divide-y divide-line border-y border-line">
+      {rows.map(([k, v]) => (
+        <div key={k} className="flex items-baseline gap-4 py-3">
+          <dt className="w-20 shrink-0 font-display text-xl font-bold uppercase leading-none">{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -65,31 +57,38 @@ export default function CourtPage() {
   const [view, setView] = useState<CourtView>("overview");
   const [labels, setLabels] = useState(false);
   const [rally, setRally] = useState(true);
+  const after = useClubNight(); // starts as it is outside right now
+  const [lights, setLights] = useState<boolean | null>(null);
+  const night = lights ?? after;
 
   return (
-    <main className="min-h-dvh bg-paper lg:grid lg:h-dvh lg:grid-cols-[1fr_400px] lg:overflow-hidden">
-      <SiteNav />
-      <div className="relative h-[calc(100dvh-12.5rem)] min-h-[320px] bg-ink lg:h-full">
-        <CourtPreview className="h-full w-full" interactive autoRotate view={view} onViewChange={setView} showLabels={labels} rally={rally} />
+    <main id="main" className="min-h-dvh bg-paper lg:grid lg:h-dvh lg:grid-cols-[1fr_400px] lg:overflow-hidden">
+      <SiteNav className="lg:right-[400px]" />
+      <h1 className="sr-only">The court in 3D</h1>
+      <div className="relative h-[calc(100dvh-13rem)] min-h-[300px] bg-ink lg:h-full">
+        <CourtPreview className="h-full w-full" interactive autoRotate view={view} onViewChange={setView} showLabels={labels} rally={rally} night={night} />
       </div>
       <aside className="lg:overflow-y-auto lg:border-l lg:border-line">
-        <div className="space-y-3 rounded-t-3xl bg-paper p-4 pb-[max(1rem,env(safe-area-inset-bottom))] max-lg:-mt-5 max-lg:relative lg:p-6 lg:pt-24">
+        <div className="space-y-3 rounded-t-3xl bg-paper p-4 pb-[max(1rem,env(safe-area-inset-bottom))] max-lg:relative max-lg:-mt-5 lg:p-6">
           <ViewSwitcher value={view} onChange={setView} />
-          <div className="flex flex-wrap gap-2">
-            <Toggle on={labels} onClick={() => setLabels((v) => !v)} icon={<Ruler size={18} aria-hidden />}>
-              Labels
+          <div className="grid grid-cols-3 gap-2">
+            <Toggle on={night} onClick={() => setLights(!night)} icon={night ? <Moon size={18} aria-hidden /> : <Sun size={18} aria-hidden />}>
+              Night
             </Toggle>
             <Toggle on={rally} onClick={() => setRally((v) => !v)} icon={<Rotate3d size={18} aria-hidden />}>
               Rally
             </Toggle>
-            <LinkButton href="/book" className="min-w-40 flex-1">
-              Book this court
-            </LinkButton>
+            <Toggle on={labels} onClick={() => setLabels((v) => !v)} icon={<Ruler size={18} aria-hidden />}>
+              Sizes
+            </Toggle>
           </div>
+          <BookNext className="w-full" />
         </div>
-        <div className="px-4 pb-10 pt-4 lg:px-6">
+        <div className="px-4 pb-10 pt-2 lg:px-6">
           <Facts />
-          <p className="mt-4 text-sm text-muted">{brand.name}, {brand.city}</p>
+          <p className="mt-4 text-[15px] text-muted">
+            {brand.city}. Under construction, photos soon.
+          </p>
         </div>
       </aside>
     </main>

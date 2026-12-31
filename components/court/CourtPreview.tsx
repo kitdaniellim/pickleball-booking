@@ -8,6 +8,7 @@ import { CourtDiagram } from "./CourtDiagram";
 import { CourtScene } from "./CourtScene";
 import { CourtSkeleton } from "./CourtSkeleton";
 import { ViewSwitcher } from "./ViewSwitcher";
+import { useClubNight } from "./useClubNight";
 import type { CourtView } from "./courtData";
 
 export type { CourtView } from "./courtData";
@@ -26,6 +27,8 @@ export interface CourtPreviewProps {
   showLabels?: boolean;
   /** demo rally loop. Default true. Always off under prefers-reduced-motion. */
   rally?: boolean;
+  /** floodlights on under a dark sky. Defaults to what it is outside in Cebu right now. */
+  night?: boolean;
   /** render a small built-in view switcher over the canvas. Default false. */
   viewSwitcher?: boolean;
 }
@@ -79,7 +82,9 @@ export function CourtPreview({
   showLabels = false,
   rally = true,
   viewSwitcher = false,
+  night,
 }: CourtPreviewProps) {
+  const nightNow = useClubNight();
   const box = useRef<HTMLDivElement>(null);
   const reduced = useSyncExternalStore(subscribeMotion, getMotion, () => false);
   const [webgl, setWebgl] = useState<"unknown" | "ok" | "none">("unknown");
@@ -148,6 +153,7 @@ export function CourtPreview({
               rally={rally}
               reduced={reduced}
               active={active}
+              night={night ?? nightNow}
               onReady={onReady}
             />
           </Canvas>

@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "rea
 import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Environment, Html, Lightformer, ContactShadows } from "@react-three/drei";
+import { ballHoles } from "@/components/ball/pose";
 import {
   BALL_R,
   COURT_L,
@@ -26,9 +27,15 @@ import {
 } from "./courtData";
 
 /** Shared mutable animation state (read/written inside frame callbacks only). */
-interface Sim {
+export interface Sim {
   intro: number;
   rallyT: number;
+  /** 0 = day, 1 = night */
+  dark: number;
+  /** each pole's lamp, 0..1 (a touch over 1 as it strikes) */
+  lamps: [number, number, number, number];
+  /** seconds since the lamps were last switched on */
+  strike: number;
 }
 
 export const INTRO_CAMERA = 1.6;
@@ -36,16 +43,31 @@ const INTRO_TOTAL = 1.7;
 const DAMP = 5.5;
 const IDLE_RESUME = 3.5;
 
-const COLORS = {
+export const COLORS = {
   court: "#1f4f8f",
   kitchen: "#173c6e",
   turf: "#2e7a57",
-  outer: "#86a58a",
-  sky: "#cfe0ea",
+  outer: "#c4bfae",
+  sky: "#e3e9ea",
   ball: "#dcf34a",
   steel: "#8d98a5",
   dark: "#1c2c40",
 };
+
+/** [x, z] of the four light poles, in the order their lamps strike. */
+const POLES: [number, number][] = [
+  [-17, -14],
+  [17, -14],
+  [17, 14],
+  [-17, 14],
+];
+const LAMP_H = 22.4;
+
+/** What daylight and dark change. Lamps are separate, so they can strike one by one. */
+const DAY = { sky: new THREE.Color(COLORS.sky), ground: new THREE.Color(COLORS.outer), wire: new THREE.Color("#9aa6b3"), hemi: 1.1, sun: 2.6, env: 0.55 };
+const NIGHT = { sky: new THREE.Color("#0b1727"), ground: new THREE.Color("#1d2f49"), wire: new THREE.Color("#46566a"), hemi: 0.34, sun: 0.3, env: 0.12 };
+const LAMP_OFF = new THREE.Color("#c3ccd4");
+const LAMP_ON = new THREE.Color("#fff4d2").multiplyScalar(1.5);
 
 /* ------------------------------ textures ------------------------------ */
 
@@ -94,6 +116,36 @@ const makeBlobTexture = () =>
     false,
   );
 
+/** Equirectangular map of a pickleball: optic yellow with its 26 holes. */
+function makeBallTexture() {
+  const w = 256;
+  const h = 128;
+  const cv = document.createElement("canvas");
+  cv.width = w;
+  cv.height = h;
+  const c = cv.getContext("2d")!;
+  const img = c.createImageData(w, h);
+  const holes = ballHoles();
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const v = ((y + 0.5) / h) * Math.PI;
+      const u = ((x + 0.5) / w) * Math.PI * 2;
+      const d = [-Math.cos(u) * Math.sin(v), Math.cos(v), Math.sin(u) * Math.sin(v)]; // three's sphere UV layout
+      const near = Math.max(...holes.map((q) => q[0] * d[0] + q[1] * d[1] + q[2] * d[2]));
+      const k = Math.min(1, Math.max(0, (near - 0.982) / 0.008)); // 0 shell, 1 hole
+      const i = (y * w + x) * 4;
+      img.data[i] = 220 + (84 - 220) * k;
+      img.data[i + 1] = 243 + (96 - 243) * k;
+      img.data[i + 2] = 74 + (12 - 74) * k;
+      img.data[i + 3] = 255;
+    }
+  c.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
 /** Shared flat unit plane lying in XZ (scale.x = width, scale.z = depth). */
 function makeFlatPlane() {
   const g = new THREE.PlaneGeometry(1, 1);
@@ -125,12 +177,14 @@ const SEGMENTS: Seg[] = [
   { x0: 0, z0: KITCHEN, x1: 0, z1: hl - w, delay: 0.5 },
 ];
 
-function Ground({ flat }: { flat: THREE.BufferGeometry }) {
+function Ground({ flat, sim }: { flat: THREE.BufferGeometry; sim: RefObject<Sim> }) {
+  const outer = useRef<THREE.MeshStandardMaterial>(null);
+  useFrame(() => void outer.current?.color.lerpColors(DAY.ground, NIGHT.ground, sim.current.dark));
   return (
     <group>
       <mesh position={[0, -0.05, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[600, 600]} />
-        <meshStandardMaterial color={COLORS.outer} roughness={1} />
+        <meshStandardMaterial ref={outer} color={COLORS.outer} roughness={1} />
       </mesh>
       <mesh geometry={flat} scale={[SURROUND_W, 1, SURROUND_L]} position={[0, 0, 0]} receiveShadow>
         <meshStandardMaterial color={COLORS.turf} roughness={0.95} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />
@@ -186,7 +240,7 @@ function CourtLines({ flat, sim }: { flat: THREE.BufferGeometry; sim: RefObject<
 
 const POST_X = 10.9;
 
-function Net() {
+export function Net() {
   const { netGeo, tapeGeo, tex } = useMemo(() => {
     const N = 40;
     const bottom = 0.12;
@@ -200,8 +254,9 @@ function Net() {
     for (let i = 0; i <= N; i++) {
       const x = -POST_X + (2 * POST_X * i) / N;
       const y = top(x);
-      pos.push(x, bottom, 0, x, y - 0.02, 0);
-      uv.push((x + POST_X) / cell, 0, (x + POST_X) / cell, (y - bottom) / cell);
+      // the mesh stops where the tape starts: two sheets in one plane flicker
+      pos.push(x, bottom, 0, x, y - 0.27, 0);
+      uv.push((x + POST_X) / cell, 0, (x + POST_X) / cell, (y - 0.27 - bottom) / cell);
       tpos.push(x, y - 0.28, 0, x, y + 0.02, 0);
       if (i < N) {
         const a = i * 2;
@@ -236,8 +291,8 @@ function Net() {
       </mesh>
       {/* center strap */}
       <mesh position={[0, NET_CENTER_H / 2, 0]}>
-        <planeGeometry args={[0.12, NET_CENTER_H]} />
-        <meshStandardMaterial color="#f4f2ea" side={THREE.DoubleSide} />
+        <boxGeometry args={[0.14, NET_CENTER_H, 0.05]} />
+        <meshStandardMaterial color="#f4f2ea" />
       </mesh>
       {[-POST_X, POST_X].map((x) => (
         <group key={x} position={[x, 0, 0]}>
@@ -261,8 +316,8 @@ const FENCE_H = 10;
 const FX = SURROUND_W / 2 - 0.5;
 const FZ = SURROUND_L / 2 - 0.5;
 
-function Fence() {
-  const { tex, geos } = useMemo(() => {
+export function Fence({ sim, sides = "all" }: { sim: RefObject<Sim>; sides?: "all" | "back" }) {
+  const { tex, geos, mat } = useMemo(() => {
     const tex = makeFenceTexture();
     const cell = 0.5;
     const mk = (len: number) => {
@@ -271,15 +326,16 @@ function Fence() {
       for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (len / cell), uv.getY(i) * (FENCE_H / cell));
       return g;
     };
-    return { tex, geos: { x: mk(FZ * 2), z: mk(FX * 2) } };
+    const mat = new THREE.MeshBasicMaterial({ map: tex, color: DAY.wire, transparent: true, alphaTest: 0.02, depthWrite: false, side: THREE.DoubleSide });
+    return { tex, geos: { x: mk(FZ * 2), z: mk(FX * 2) }, mat };
   }, []);
   const posts = useRef<THREE.InstancedMesh>(null);
   const postList = useMemo(() => {
     const list: [number, number][] = [];
     for (let x = -FX; x <= FX + 0.01; x += (FX * 2) / 3) list.push([x, -FZ], [x, FZ]);
     for (let z = -FZ + (FZ * 2) / 6; z < FZ - 0.1; z += (FZ * 2) / 6) list.push([-FX, z], [FX, z]);
-    return list;
-  }, []);
+    return sides === "all" ? list : list.filter(([x, z]) => z < -FZ + 0.1 || x > FX - 0.1);
+  }, [sides]);
   useLayoutEffect(() => {
     const m = posts.current;
     if (!m) return;
@@ -293,30 +349,29 @@ function Fence() {
   }, [postList]);
   useEffect(() => () => {
     tex.dispose();
+    mat.dispose();
     geos.x.dispose();
     geos.z.dispose();
-  }, [tex, geos]);
-
-  const mat = (
-    <meshBasicMaterial map={tex} color="#9aa6b3" transparent alphaTest={0.02} depthWrite={false} side={THREE.DoubleSide} fog />
-  );
+  }, [tex, geos, mat]);
+  useFrame(() => void mat.color.lerpColors(DAY.wire, NIGHT.wire, sim.current.dark));
+  const all = sides === "all";
   return (
     <group>
-      <mesh geometry={geos.z} position={[0, FENCE_H / 2, -FZ]}>{mat}</mesh>
-      <mesh geometry={geos.z} position={[0, FENCE_H / 2, FZ]}>{mat}</mesh>
-      <mesh geometry={geos.x} position={[-FX, FENCE_H / 2, 0]} rotation={[0, Math.PI / 2, 0]}>{mat}</mesh>
-      <mesh geometry={geos.x} position={[FX, FENCE_H / 2, 0]} rotation={[0, Math.PI / 2, 0]}>{mat}</mesh>
+      <mesh geometry={geos.z} material={mat} position={[0, FENCE_H / 2, -FZ]} />
+      <mesh geometry={geos.x} material={mat} position={[FX, FENCE_H / 2, 0]} rotation={[0, Math.PI / 2, 0]} />
+      {all && <mesh geometry={geos.z} material={mat} position={[0, FENCE_H / 2, FZ]} />}
+      {all && <mesh geometry={geos.x} material={mat} position={[-FX, FENCE_H / 2, 0]} rotation={[0, Math.PI / 2, 0]} />}
       <instancedMesh ref={posts} args={[undefined, undefined, postList.length]} castShadow>
         <cylinderGeometry args={[0.12, 0.12, FENCE_H, 6]} />
         <meshStandardMaterial color="#59636f" roughness={0.6} metalness={0.4} />
       </instancedMesh>
-      {[-FZ, FZ].map((z) => (
+      {(all ? [-FZ, FZ] : [-FZ]).map((z) => (
         <mesh key={z} position={[0, FENCE_H, z]}>
           <boxGeometry args={[FX * 2, 0.14, 0.14]} />
           <meshStandardMaterial color="#59636f" roughness={0.6} metalness={0.4} />
         </mesh>
       ))}
-      {[-FX, FX].map((x) => (
+      {(all ? [-FX, FX] : [FX]).map((x) => (
         <mesh key={x} position={[x, FENCE_H, 0]}>
           <boxGeometry args={[0.14, 0.14, FZ * 2]} />
           <meshStandardMaterial color="#59636f" roughness={0.6} metalness={0.4} />
@@ -326,29 +381,25 @@ function Fence() {
   );
 }
 
-function LightPoles() {
-  const spots: [number, number][] = [
-    [-17, -14],
-    [17, -14],
-    [-17, 14],
-    [17, 14],
-  ];
+export function LightPoles({ sim }: { sim: RefObject<Sim> }) {
+  const lamps = useMemo(() => POLES.map(() => new THREE.MeshBasicMaterial({ color: LAMP_OFF, toneMapped: false })), []);
+  useEffect(() => () => lamps.forEach((m) => m.dispose()), [lamps]);
+  useFrame(() => lamps.forEach((m, i) => m.color.lerpColors(LAMP_OFF, LAMP_ON, sim.current.lamps[i])));
   return (
     <group>
-      {spots.map(([x, z]) => (
+      {POLES.map(([x, z], i) => (
         <group key={`${x}${z}`} position={[x, 0, z]}>
           <mesh position={[0, 11, 0]} castShadow>
             <cylinderGeometry args={[0.14, 0.26, 22, 8]} />
             <meshStandardMaterial color="#6b7683" roughness={0.5} metalness={0.5} />
           </mesh>
-          <group position={[0, 22.4, 0]} rotation={[0, Math.atan2(-x, -z) , 0]}>
-            <mesh rotation={[0.45, 0, 0]} castShadow>
+          <group position={[0, LAMP_H, 0]} rotation={[0, Math.atan2(-x, -z), 0]}>
+            <mesh rotation={[0.45, 0, 0]}>
               <boxGeometry args={[3.4, 0.45, 1.8]} />
               <meshStandardMaterial color="#2a323d" roughness={0.5} metalness={0.4} />
             </mesh>
-            <mesh position={[0, -0.12, 0.35]} rotation={[0.45, 0, 0]}>
+            <mesh position={[0, -0.12, 0.35]} rotation={[0.45, 0, 0]} material={lamps[i]}>
               <boxGeometry args={[3.0, 0.1, 1.4]} />
-              <meshBasicMaterial color="#fff6d8" toneMapped={false} />
             </mesh>
           </group>
         </group>
@@ -357,7 +408,115 @@ function LightPoles() {
   );
 }
 
-function Furniture() {
+/** Sun, sky and floodlights. Switching to night dims the sky first, then the lamps strike pole by pole. */
+export function Lighting({ night, sim, reduced, power = 1 }: { night: boolean; sim: RefObject<Sim>; reduced: boolean; power?: number }) {
+  const { scene, invalidate, gl } = useThree();
+  const hemi = useRef<THREE.HemisphereLight>(null);
+  const sun = useRef<THREE.DirectionalLight>(null);
+  const spots = useRef<(THREE.SpotLight | null)[]>([]);
+  const targets = useMemo(
+    () =>
+      POLES.map(([x, z]) => {
+        const o = new THREE.Object3D();
+        o.position.set(x * 0.16, 0, z * 0.42);
+        return o;
+      }),
+    [],
+  );
+  const lit = useRef(false);
+
+  useEffect(() => {
+    patchSim(sim.current, { strike: 0 });
+    invalidate();
+  }, [night, sim, invalidate]);
+
+  useFrame((_, delta) => {
+    const m = sim.current;
+    const dt = Math.min(delta, 0.05);
+    const goal = night ? 1 : 0;
+    let moving = false;
+    if (reduced || !lit.current) {
+      // first frame, or no motion wanted: start in the right state
+      patchSim(m, { dark: goal, lamps: [goal, goal, goal, goal] });
+      lit.current = true;
+      gl.shadowMap.needsUpdate = true;
+    } else {
+      m.strike += dt;
+      if (m.dark !== goal) {
+        m.dark = night ? Math.min(1, m.dark + dt / 0.7) : Math.max(0, m.dark - dt / 0.5);
+        moving = true;
+      }
+      for (let i = 0; i < 4; i++) {
+        let v = 0;
+        if (night) {
+          // cold LEDs: a jump to nearly full, a dip, then steady
+          const u = m.strike - 0.42 - i * 0.16;
+          v = u <= 0 ? 0 : u < 0.05 ? (u / 0.05) * 1.12 : u < 0.11 ? 1.12 - ((u - 0.05) / 0.06) * 0.5 : Math.min(1, 0.62 + (u - 0.11) / 0.35);
+        }
+        if (v !== m.lamps[i]) {
+          m.lamps[i] = v;
+          moving = true;
+        }
+      }
+    }
+    const k = m.dark * m.dark * (3 - 2 * m.dark);
+    if (hemi.current) hemi.current.intensity = DAY.hemi + (NIGHT.hemi - DAY.hemi) * k;
+    if (sun.current) sun.current.intensity = DAY.sun + (NIGHT.sun - DAY.sun) * k;
+    patchSim(scene, { environmentIntensity: DAY.env + (NIGHT.env - DAY.env) * k });
+    if (scene.background instanceof THREE.Color) scene.background.lerpColors(DAY.sky, NIGHT.sky, k);
+    if (scene.fog) scene.fog.color.lerpColors(DAY.sky, NIGHT.sky, k);
+    spots.current.forEach((l, i) => {
+      if (l) l.intensity = 1150 * power * m.lamps[i];
+    });
+    if (moving) invalidate();
+  }, -5);
+
+  return (
+    <>
+      <hemisphereLight ref={hemi} args={["#ffffff", "#5f7f66", 1.1]} />
+      <directionalLight
+        ref={sun}
+        position={[-24, 44, -16]}
+        intensity={2.6}
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+        shadow-camera-left={-38}
+        shadow-camera-right={38}
+        shadow-camera-top={38}
+        shadow-camera-bottom={-38}
+        shadow-camera-near={5}
+        shadow-camera-far={120}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.04}
+      />
+      {POLES.map(([x, z], i) => (
+        <spotLight
+          key={`${x}${z}`}
+          ref={(l) => {
+            spots.current[i] = l;
+          }}
+          target={targets[i]}
+          position={[x * 0.93, LAMP_H - 0.4, z * 0.93]}
+          color="#fff3da"
+          intensity={0}
+          angle={0.92}
+          penumbra={0.75}
+          decay={2}
+          castShadow={i % 2 === 0}
+          shadow-mapSize={[1024, 1024]}
+          shadow-bias={-0.0006}
+          shadow-normalBias={0.05}
+          shadow-radius={3}
+        />
+      ))}
+      {targets.map((t, i) => (
+        <primitive key={i} object={t} />
+      ))}
+    </>
+  );
+}
+
+export function Furniture() {
   const wood = "#b98a56";
   return (
     <group>
@@ -434,6 +593,7 @@ function RallyBall({
     if (!live) return;
     const [x, y, z] = tmp.current;
     b.position.set(x, y, z);
+    b.rotation.set(z * 1.4, sim.current.rallyT * 2.2, x * 0.8);
     const k = 1 + y * 0.12;
     s.position.set(x, 0.05, z);
     s.scale.set(0.9 * k, 1, 0.9 * k);
@@ -713,7 +873,7 @@ function Rig({
           s.anchor = s.goal.theta;
           s.dir = 1;
         }
-        if (s.view === "overview") s.goal.theta += 0.09 * dt;
+        if (s.view === "overview" && aspect >= 0.95) s.goal.theta += 0.09 * dt;
         else {
           s.goal.theta += s.dir * 0.07 * dt;
           if (Math.abs(s.goal.theta - s.anchor) > 0.45) s.dir *= -1;
@@ -783,16 +943,19 @@ export interface CourtSceneProps {
   rally: boolean;
   reduced: boolean;
   active: boolean;
+  night: boolean;
   onReady?: () => void;
 }
 
-export function CourtScene({ view, interactive, autoRotate, labels, rally, reduced, active, onReady }: CourtSceneProps) {
-  const sim = useRef<Sim>({ intro: 0, rallyT: 0 });
+export const newSim = (): Sim => ({ intro: 0, rallyT: 0, dark: 0, lamps: [0, 0, 0, 0], strike: 9 });
+
+export function CourtScene({ view, interactive, autoRotate, labels, rally, reduced, active, night, onReady }: CourtSceneProps) {
+  const sim = useRef<Sim>(newSim());
   const { flat, ballGeo, ballMat } = useMemo(
     () => ({
       flat: makeFlatPlane(),
-      ballGeo: new THREE.SphereGeometry(BALL_R, 16, 12),
-      ballMat: new THREE.MeshStandardMaterial({ color: COLORS.ball, roughness: 0.55 }),
+      ballGeo: new THREE.SphereGeometry(BALL_R, 32, 20),
+      ballMat: new THREE.MeshStandardMaterial({ map: makeBallTexture(), roughness: 0.55 }),
     }),
     [],
   );
@@ -800,6 +963,7 @@ export function CourtScene({ view, interactive, autoRotate, labels, rally, reduc
     () => () => {
       flat.dispose();
       ballGeo.dispose();
+      ballMat.map?.dispose();
       ballMat.dispose();
     },
     [flat, ballGeo, ballMat],
@@ -809,32 +973,18 @@ export function CourtScene({ view, interactive, autoRotate, labels, rally, reduc
     <>
       <color attach="background" args={[COLORS.sky]} />
       <fog attach="fog" args={[COLORS.sky, 150, 400]} />
-      <hemisphereLight args={["#ffffff", "#5f7f66", 1.1]} />
-      <directionalLight
-        position={[-24, 44, -16]}
-        intensity={2.6}
-        castShadow
-        shadow-mapSize={[1024, 1024]}
-        shadow-camera-left={-38}
-        shadow-camera-right={38}
-        shadow-camera-top={38}
-        shadow-camera-bottom={-38}
-        shadow-camera-near={5}
-        shadow-camera-far={120}
-        shadow-bias={-0.0004}
-        shadow-normalBias={0.04}
-      />
+      <Lighting night={night} sim={sim} reduced={reduced} />
       <Environment resolution={64} environmentIntensity={0.55}>
         <Lightformer form="rect" intensity={2.2} position={[0, 12, -10]} scale={[30, 8, 1]} rotation-x={Math.PI / 2.4} color="#ffffff" />
         <Lightformer form="rect" intensity={1.2} position={[-12, 5, 8]} scale={[10, 6, 1]} color="#cfe3ff" />
         <Lightformer form="ring" intensity={1.5} position={[10, 8, 10]} scale={6} color="#fff1d0" />
       </Environment>
 
-      <Ground flat={flat} />
+      <Ground flat={flat} sim={sim} />
       <CourtLines flat={flat} sim={sim} />
       <Net />
-      <Fence />
-      <LightPoles />
+      <Fence sim={sim} />
+      <LightPoles sim={sim} />
       <Furniture />
       <RestingBalls geo={ballGeo} mat={ballMat} />
       <RallyBall geo={ballGeo} mat={ballMat} sim={sim} enabled={rally && !reduced} />
