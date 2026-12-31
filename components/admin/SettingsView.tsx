@@ -1,157 +1,200 @@
 "use client";
 
-import { useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { ChevronDown, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { formatHour } from "@/lib/schedule";
 import { useStore } from "@/lib/store";
 import type { Settings } from "@/lib/types";
 import { Toolbar } from "./Chips";
+import { ORDER, clearDraft, toDraft, useSettingsDraft, type Draft, type Key } from "./draft";
+import { HoldButton } from "./HoldButton";
 import { useToast } from "./Toast";
+
+type Errors = Partial<Record<Key, string>>;
+
+function check(d: Draft): Errors {
+  const n = (k: Key) => Number(d[k]);
+  const whole = (k: Key) => Number.isInteger(n(k)) && n(k) >= 1;
+  const e: Errors = {};
+  if (!d.courtName.trim()) e.courtName = "Enter a court name";
+  if (n("closeHour") <= n("openHour")) e.closeHour = `Pick a time after ${formatHour(n("openHour"))}`;
+  if (!(n("offPeakRate") > 0)) e.offPeakRate = "Enter a price above 0";
+  if (!(n("peakRate") > 0)) e.peakRate = "Enter a price above 0";
+  if (n("peakEnd") <= n("peakStart")) e.peakEnd = `Pick a time after ${formatHour(n("peakStart"))}`;
+  const open = n("closeHour") - n("openHour");
+  if (!whole("maxHours")) e.maxHours = "Enter 1 or more";
+  else if (open > 0 && n("maxHours") > open) e.maxHours = `Enter ${open} or less`;
+  for (const k of ["bookingWindowDays", "maxPlayers", "maxActivePerPhone"] as const) if (!whole(k)) e[k] = "Enter 1 or more";
+  return e;
+}
 
 export function SettingsView() {
   const settings = useStore((s) => s.settings);
-  // Remount the form whenever stored settings change (save, reset, other tab).
-  return <SettingsForm key={JSON.stringify(settings)} settings={settings} />;
-}
-
-type Draft = Record<keyof Settings, string>;
-
-function SettingsForm({ settings }: { settings: Settings }) {
   const updateSettings = useStore((s) => s.updateSettings);
   const resetDemoData = useStore((s) => s.resetDemoData);
   const toast = useToast();
-  const [d, setD] = useState<Draft>(() => {
-    const out = {} as Draft;
-    (Object.keys(settings) as (keyof Settings)[]).forEach((k) => (out[k] = String(settings[k])));
-    return out;
-  });
-  const [errors, setErrors] = useState<Partial<Record<keyof Settings, string>>>({});
-  const [confirmReset, setConfirmReset] = useState(false);
+  const { values: d, dirty, set: setValue } = useSettingsDraft();
+  const [errors, setErrors] = useState<Errors>({});
 
-  const set = (k: keyof Settings, v: string) => {
-    setD((cur) => ({ ...cur, [k]: v }));
+  // Stored settings changed (save, reset, another tab): old errors no longer apply.
+  const [from, setFrom] = useState(() => JSON.stringify(toDraft(settings)));
+  const stored = JSON.stringify(toDraft(settings));
+  if (from !== stored) {
+    setFrom(stored);
+    setErrors({});
+  }
+
+  const set = (k: Key, v: string) => {
+    setValue(k, v);
     setErrors((cur) => ({ ...cur, [k]: undefined }));
   };
-  const dirty = (Object.keys(settings) as (keyof Settings)[]).some((k) => String(settings[k]) !== d[k]);
+  // the bar is leaving, so its button can't keep focus
+  const rest = () => document.getElementById("main")?.focus({ preventScroll: true });
 
-  function save() {
-    const n = (k: keyof Settings) => Number(d[k]);
-    const e: Partial<Record<keyof Settings, string>> = {};
-    if (!d.courtName.trim()) e.courtName = "Enter a name.";
-    if (n("closeHour") <= n("openHour")) e.closeHour = "Must be after opening.";
-    if (!(n("offPeakRate") > 0)) e.offPeakRate = "Must be above 0.";
-    if (!(n("peakRate") > 0)) e.peakRate = "Must be above 0.";
-    if (n("peakEnd") <= n("peakStart")) e.peakEnd = "Must be after peak start.";
-    if (!Number.isInteger(n("maxHours")) || n("maxHours") < 1) e.maxHours = "At least 1.";
-    else if (n("maxHours") > n("closeHour") - n("openHour")) e.maxHours = "Longer than open hours.";
-    if (!Number.isInteger(n("bookingWindowDays")) || n("bookingWindowDays") < 1) e.bookingWindowDays = "At least 1 day.";
-    if (!Number.isInteger(n("maxPlayers")) || n("maxPlayers") < 1) e.maxPlayers = "At least 1.";
-    if (!Number.isInteger(n("maxActivePerPhone")) || n("maxActivePerPhone") < 1) e.maxActivePerPhone = "At least 1.";
-    setErrors(e);
-    if (Object.keys(e).length) {
-      toast("Fix the highlighted fields", "error");
+  function discard() {
+    clearDraft();
+    setErrors({});
+    rest();
+  }
+
+  function save(ev: FormEvent<HTMLFormElement>) {
+    ev.preventDefault();
+    if (!dirty) return;
+    const form = ev.currentTarget;
+    const e = check(d);
+    flushSync(() => setErrors(e));
+    const bad = ORDER.find((k) => e[k]);
+    if (bad) {
+      const el = form.querySelector<HTMLElement>(`[name="${bad}"]`);
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "center" });
       return;
     }
-    updateSettings({
-      courtName: d.courtName.trim(),
-      openHour: n("openHour"),
-      closeHour: n("closeHour"),
-      offPeakRate: n("offPeakRate"),
-      peakRate: n("peakRate"),
-      peakStart: n("peakStart"),
-      peakEnd: n("peakEnd"),
-      maxHours: n("maxHours"),
-      bookingWindowDays: n("bookingWindowDays"),
-      maxPlayers: n("maxPlayers"),
-      maxActivePerPhone: n("maxActivePerPhone"),
-    });
+    const patch = Object.fromEntries(ORDER.map((k) => [k, k === "courtName" ? d[k].trim() : Number(d[k])]));
+    updateSettings(patch as unknown as Settings);
+    clearDraft();
+    rest();
     toast("Settings saved");
   }
 
-  const input =
-    "min-h-12 w-full rounded-xl bg-white px-4 text-base ring-1 ring-line outline-none focus:ring-2 focus:ring-optic-deep";
-  const field = (k: keyof Settings, label: string, opts?: { suffix?: string; hour?: [number, number] }) => (
-    <label className="block">
-      <span className="mb-1 block text-[14px] font-medium">{label}</span>
-      {opts?.hour ? (
-        <select value={d[k]} onChange={(e) => set(k, e.target.value)} className={`${input} cursor-pointer`}>
-          {Array.from({ length: opts.hour[1] - opts.hour[0] + 1 }, (_, i) => opts.hour![0] + i).map((h) => (
-            <option key={h} value={h}>
-              {formatHour(h)}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <span className="relative block">
-          <input
-            value={d[k]}
-            onChange={(e) => set(k, e.target.value)}
-            inputMode={k === "courtName" ? "text" : "numeric"}
-            aria-invalid={!!errors[k]}
-            className={`${input} ${errors[k] ? "!ring-2 !ring-danger" : ""}`}
-          />
-          {opts?.suffix && (
-            <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-muted">{opts.suffix}</span>
-          )}
-        </span>
+  const control = (k: Key) =>
+    `min-h-12 w-full rounded-xl bg-white text-base tabular-nums outline-none focus:ring-2 focus:ring-court ${
+      errors[k] ? "ring-2 ring-danger" : "ring-1 ring-line"
+    }`;
+  const a11y = (k: Key) => ({ name: k, id: k, "aria-invalid": !!errors[k], "aria-describedby": errors[k] ? `${k}-error` : undefined });
+
+  const field = (k: Key, label: string, opts: { prefix?: string; hour?: [number, number]; text?: boolean } = {}) => (
+    // label, control and error share rows with the neighbour, so controls stay level
+    <div className="row-span-3 grid min-w-0 grid-rows-subgrid gap-y-0">
+      <label htmlFor={k} className="self-end pb-1 text-[14px] font-medium leading-snug">
+        {label}
+      </label>
+      <div className="relative">
+        {opts.hour ? (
+          <>
+            <select {...a11y(k)} value={d[k]} onChange={(e) => set(k, e.target.value)} className={`${control(k)} cursor-pointer appearance-none pl-4 pr-9`}>
+              {Array.from({ length: opts.hour[1] - opts.hour[0] + 1 }, (_, i) => opts.hour![0] + i).map((h) => (
+                <option key={h} value={h}>
+                  {formatHour(h)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={18} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden />
+          </>
+        ) : (
+          <>
+            {opts.prefix && (
+              <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-muted" aria-hidden>
+                {opts.prefix}
+              </span>
+            )}
+            <input
+              {...a11y(k)}
+              value={d[k]}
+              onChange={(e) => set(k, e.target.value)}
+              inputMode={opts.text ? "text" : "numeric"}
+              autoComplete="off"
+              className={`${control(k)} pr-3 ${opts.prefix ? "pl-9" : "pl-4"}`}
+            />
+          </>
+        )}
+      </div>
+      {errors[k] && (
+        <p id={`${k}-error`} className="adm-rise mt-1 text-[13px] font-medium leading-snug text-danger">
+          {errors[k]}
+        </p>
       )}
-      {errors[k] && <span className="mt-1 block text-[13px] font-medium text-danger">{errors[k]}</span>}
-    </label>
+    </div>
   );
 
   return (
-    <div>
+    <div className={dirty ? "pb-20" : ""}>
+      <h1 className="sr-only">Settings</h1>
       <Toolbar meta={dirty ? "Unsaved changes" : `${settings.courtName} · all saved`} />
 
-      <div className="grid gap-6 md:max-w-2xl">
-        <section className="grid gap-4 rounded-[var(--radius-card)] bg-white p-5 ring-1 ring-line md:grid-cols-2">
-          <div className="md:col-span-2">{field("courtName", "Court name")}</div>
+      <form noValidate onSubmit={save} className="grid gap-4 lg:grid-cols-2">
+        <Group title="Court">
+          <div className="col-span-2 grid">{field("courtName", "Name", { text: true })}</div>
           {field("openHour", "Opens", { hour: [0, 23] })}
           {field("closeHour", "Closes", { hour: [1, 24] })}
-          {field("offPeakRate", "Off-peak rate", { suffix: "PHP / hr" })}
-          {field("peakRate", "Peak rate", { suffix: "PHP / hr" })}
+        </Group>
+        <Group title="Prices per hour">
+          {field("offPeakRate", "Off-peak", { prefix: "₱" })}
+          {field("peakRate", "Peak and weekends", { prefix: "₱" })}
           {field("peakStart", "Peak starts", { hour: [0, 23] })}
           {field("peakEnd", "Peak ends", { hour: [1, 24] })}
-          {field("maxHours", "Max hours per booking", { suffix: "hr" })}
-          {field("bookingWindowDays", "Booking window", { suffix: "days" })}
-          {field("maxPlayers", "Max players", { suffix: "players" })}
-          {field("maxActivePerPhone", "Upcoming bookings per number", { suffix: "max" })}
-          <p className="text-[13px] text-muted md:col-span-2">Weekends are peak all day. Changes apply to new bookings only.</p>
-        </section>
+        </Group>
+        <Group title="Limits" wide>
+          {field("maxHours", "Hours per booking")}
+          {field("bookingWindowDays", "Days bookable ahead")}
+          {field("maxPlayers", "Players per booking")}
+          {field("maxActivePerPhone", "Upcoming per number")}
+        </Group>
 
-        <div className="sticky bottom-[72px] z-10 -mx-4 bg-paper/92 px-4 py-3 backdrop-blur md:static md:mx-0 md:bg-transparent md:p-0">
-          <Button size="lg" className="w-full md:w-auto" onClick={save} disabled={!dirty}>
-            Save settings
-          </Button>
-        </div>
-
-        <section className="rounded-[var(--radius-card)] bg-white p-5 ring-1 ring-line">
-          <p className="text-[15px]">Reset demo data wipes every booking and block and restores the default settings.</p>
-          {confirmReset ? (
-            <div className="adm-rise mt-3 grid grid-cols-2 gap-2.5">
-              <Button variant="ghost" onClick={() => setConfirmReset(false)}>
-                Keep data
+        <div
+          data-savebar
+          data-bottom-bar={dirty || undefined}
+          inert={!dirty}
+          className={`fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-paper px-4 py-3 transition-[translate,visibility] duration-300 ease-[var(--ease-out-quint)] md:bottom-0 md:left-[76px] md:px-8 ${
+            dirty ? "visible translate-y-0" : "invisible translate-y-[calc(100%+4rem)]"
+          }`}
+        >
+          <div className="mx-auto max-w-5xl">
+            <div className="grid grid-cols-2 gap-2.5 md:flex md:justify-end">
+              <Button type="button" variant="ghost" onClick={discard}>
+                Discard
               </Button>
-              <Button
-                variant="dark"
-                className="!bg-danger"
-                onClick={() => {
-                  resetDemoData();
-                  toast("Demo data reset");
-                }}
-              >
-                Yes, reset
-              </Button>
+              <Button type="submit">Save settings</Button>
             </div>
-          ) : (
-            <Button variant="danger" className="mt-3" onClick={() => setConfirmReset(true)}>
-              <RotateCcw size={17} aria-hidden />
-              Reset demo data
-            </Button>
-          )}
-        </section>
+          </div>
+        </div>
+      </form>
+
+      <div className="mt-10">
+        <HoldButton
+          onHeld={() => {
+            resetDemoData();
+            clearDraft();
+            toast("Demo data reset");
+          }}
+        >
+          <RotateCcw size={17} aria-hidden />
+          Hold to reset demo data
+        </HoldButton>
       </div>
     </div>
+  );
+}
+
+/** `wide` takes the whole row on big screens, four fields across. */
+function Group({ title, wide, children }: { title: string; wide?: boolean; children: ReactNode }) {
+  return (
+    <fieldset className={`min-w-0 rounded-[var(--radius-card)] bg-white p-5 ring-1 ring-line ${wide ? "lg:col-span-2" : ""}`}>
+      {/* floated so the legend sits inside the card instead of on its edge */}
+      <legend className="float-left mb-3 w-full font-display text-xl font-semibold uppercase tracking-wide">{title}</legend>
+      <div className={`clear-both grid grid-cols-2 gap-x-3 gap-y-4 ${wide ? "lg:grid-cols-4" : ""}`}>{children}</div>
+    </fieldset>
   );
 }

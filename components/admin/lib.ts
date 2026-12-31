@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { clubNow, fromISODate } from "@/lib/schedule";
+import { phoneKey } from "@/lib/store";
 import type { Block, BlockReason, Booking, ISODate } from "@/lib/types";
 
 /** Current time, refreshed on an interval. Only call from components that render after hydration. */
@@ -52,7 +53,32 @@ export function conflictsFor(bookings: Booking[], date: ISODate, startHour: numb
 export const blockCovers = (b: Block, date: ISODate, hour: number) =>
   b.date === date && hour >= b.startHour && hour < b.startHour + b.hours;
 
+/** One CSV field. Text that a spreadsheet would run as a formula gets a leading apostrophe. */
 export function csvEscape(v: string | number | undefined) {
-  const s = String(v ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  let s = String(v ?? "");
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]|^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Spaced, so spreadsheets keep it as text and the leading 0 survives. */
+export function csvPhone(phone: string) {
+  const key = phoneKey(phone);
+  if (key.length === 10 && key.startsWith("9")) return `0${key.slice(0, 3)} ${key.slice(3, 6)} ${key.slice(6)}`;
+  return phone.replace(/^(\d{4})(?=\d)/, "$1 ");
+}
+
+/**
+ * Phone search. Full numbers match however they are written (0917..., +63 917..., 63917...);
+ * any run of digits from the middle still matches too.
+ */
+export function phoneMatches(phone: string, term: string) {
+  if (!/^[+\d\s().-]+$/.test(term)) return false;
+  const digits = term.replace(/\D/g, "");
+  if (digits.length < 2) return false;
+  const full = phone.replace(/\D/g, "");
+  if (full.includes(digits)) return true;
+  if (digits.length < 4) return false;
+  const key = phoneKey(phone);
+  const local = /^(\+63|0)/.test(term) ? digits.replace(/^(63|0)/, "") : digits;
+  return key.includes(phoneKey(digits)) || key.startsWith(local);
 }
