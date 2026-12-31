@@ -13,6 +13,7 @@
   --color-ink-2: #1c2c40;
   --color-court: #1f4f8f;
   --color-court-deep: #173c6e;
+  --color-dusk: #8db3ec; /* court blue under the lights: peak-rate hours */
   --color-turf: #2e7a57;
   --color-turf-deep: #215c41;
   --color-optic: #dcf34a;
@@ -21,7 +22,7 @@
   --color-paper-2: #ebe8dc;
   --color-line: #d9d5c7;
   --color-muted: #55606e;
-  --color-danger: #c2412d;
+  --color-danger: #a63120;
   --color-ok: #2e7a57;
 
   --font-display: var(--font-barlow-condensed), "Arial Narrow", sans-serif;
@@ -56,6 +57,43 @@ body {
   border-radius: 6px;
 }
 
+/* Hero: the floodlights strike once, like cold LEDs. Fill mode is off, so without animation they are on. */
+@keyframes floodlights {
+  0%, 22% { filter: brightness(0.14) saturate(0.7); }
+  25% { filter: brightness(1.12); }
+  31% { filter: brightness(0.4); }
+  37% { filter: brightness(1.05); }
+  44% { filter: brightness(0.72); }
+  100% { filter: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hero-court { animation: floodlights 1.15s linear backwards; }
+}
+
+/* Week board. Phones: days across, hours down. Wide: hours across, days down. */
+.week-taken {
+  background: repeating-linear-gradient(135deg, rgb(255 255 255 / 0.16) 0 2px, transparent 2px 6px), rgb(255 255 255 / 0.05);
+}
+.week-board {
+  grid-template-columns: 2.6rem repeat(7, minmax(0, 1fr));
+  grid-template-rows: 2.9rem repeat(var(--hours), 2.25rem);
+}
+.week-corner { grid-area: 1 / 1; }
+.week-hour { grid-column: 1; grid-row: calc(var(--h) + 2); align-self: center; white-space: nowrap; }
+.week-day { grid-row: 1; grid-column: calc(var(--d) + 2); text-align: center; }
+.week-cell { grid-row: calc(var(--h) + 2); grid-column: calc(var(--d) + 2); }
+@media (min-width: 1024px) {
+  .week-board {
+    grid-template-columns: 4.5rem repeat(var(--hours), minmax(0, 1fr));
+    grid-template-rows: 1.75rem repeat(7, 2.9rem);
+  }
+  .week-hour { grid-row: 1; grid-column: calc(var(--h) + 2); text-align: center; align-self: start; }
+  .week-day { grid-column: 1; grid-row: calc(var(--d) + 2); display: flex; align-items: center; gap: 0.55rem; text-align: left; }
+  .week-day > :first-child { order: 2; }
+  .week-day > :last-child { width: 1.7rem; text-align: right; }
+  .week-cell { grid-column: calc(var(--h) + 2); grid-row: calc(var(--d) + 2); }
+}
+
 /* Lenis */
 html.lenis,
 html.lenis body {
@@ -88,6 +126,11 @@ html.lenis body {
   from { opacity: 0; transform: translateY(12px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+@keyframes ui-toast {
+  from { opacity: 0; transform: translateY(16px) scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+.ui-toast { animation: ui-toast 320ms var(--ease-out-quint) both; }
 .adm-rise { animation: adm-rise 320ms var(--ease-out-quint) both; }
 .adm-toast { animation: adm-toast 260ms var(--ease-out-quint) both; }
 .adm-hatch {

@@ -50,6 +50,8 @@ interface State {
   seeded: boolean;
   createBooking: (b: NewBooking) => CreateResult;
   cancelBooking: (id: string) => void;
+  /** Undo a cancellation. False when someone else has taken the time since. */
+  restoreBooking: (id: string) => boolean;
   setBookingStatus: (id: string, status: BookingStatus) => void;
   setPaymentStatus: (id: string, status: PaymentStatus) => void;
   addBlock: (b: Omit<Block, "id">) => void;
@@ -134,7 +136,7 @@ export const useStore = create<State>()(
         if (held >= settings.maxActivePerPhone)
           return {
             ok: false,
-            error: `This number already has ${held} upcoming booking${held === 1 ? "" : "s"}. Play or cancel one first, or message the court.`,
+            error: `This number already has ${held} upcoming booking${held === 1 ? "" : "s"}.`,
           };
         const booking: Booking = {
           ...nb,
@@ -153,6 +155,17 @@ export const useStore = create<State>()(
 
       cancelBooking: (id) =>
         set((s) => ({ bookings: s.bookings.map((b) => (b.id === id ? { ...b, status: "cancelled" } : b)) })),
+
+      restoreBooking: (id) => {
+        const { bookings, blocks } = get();
+        const b = bookings.find((x) => x.id === id);
+        if (!b || b.status !== "cancelled") return false;
+        const clash = (o: { date: string; startHour: number; hours: number }) =>
+          o.date === b.date && o.startHour < b.startHour + b.hours && b.startHour < o.startHour + o.hours;
+        if (bookings.some((o) => o.id !== id && o.status !== "cancelled" && clash(o)) || blocks.some(clash)) return false;
+        set({ bookings: bookings.map((x) => (x.id === id ? { ...x, status: "confirmed" } : x)) });
+        return true;
+      },
 
       setBookingStatus: (id, status) =>
         set((s) => ({ bookings: s.bookings.map((b) => (b.id === id ? { ...b, status } : b)) })),
