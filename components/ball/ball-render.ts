@@ -1,4 +1,11 @@
-import type { BallState, PaddleGeom } from "./ball-path";
+import type { BallState } from "./ball-path";
+import type { Gear } from "./gear-3d";
+import type { PaddlePose } from "./pose";
+
+/**
+ * Everything the overlay paints. The ball and paddle come in two versions: flat drawings that are ready at
+ * first paint (and stay when WebGL is missing or the visitor saves data), and the 3D tiles from gear-3d.
+ */
 
 const TAU = Math.PI * 2;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -60,28 +67,56 @@ function drawHoles(ctx: CanvasRenderingContext2D, r: number, spin: number) {
   }
 }
 
-export function drawBall(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BallState, wobble = 0) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  // deformation: squash along the contact normal, otherwise stretch along velocity
+/** Squash along the contact normal while touching, a hint of stretch at speed, and an exact circle at rest. */
+function deform(ctx: CanvasRenderingContext2D, st: BallState, moving = 1) {
   if (st.squash > 0.002) {
     const a = Math.atan2(st.ny, st.nx);
     const s = clamp(st.squash, 0, 1) * 0.3;
     ctx.rotate(a);
     ctx.scale(1 - s, 1 + s * 0.6);
     ctx.rotate(-a);
-  } else {
-    const sp = Math.hypot(st.vx, st.vy);
-    const stretch = clamp(sp / 2800, 0, 0.14);
-    if (stretch > 0.004) {
-      const a = Math.atan2(st.vy, st.vx);
-      ctx.rotate(a);
-      ctx.scale(1 + stretch, 1 - stretch * 0.6);
-      ctx.rotate(-a);
-    } else if (wobble) {
-      ctx.scale(1 + wobble, 1 - wobble);
-    }
+    return;
   }
+  const stretch = clamp((Math.hypot(st.vx, st.vy) - 900) / 16000, 0, 0.06) * moving;
+  if (stretch > 0.004) {
+    const a = Math.atan2(st.vy, st.vx);
+    ctx.rotate(a);
+    ctx.scale(1 + stretch, 1 - stretch * 0.6);
+    ctx.rotate(-a);
+  }
+}
+
+export type Rgb = [number, number, number];
+
+const TILE_PAD = 1.04; // matches BALL_SCALE in gear-3d
+
+/** 3D ball. Shaded at twice its drawn size, then scaled down, which is what smooths the hole edges. */
+export function drawBall3D(ctx: CanvasRenderingContext2D, gear: Gear, dpr: number, cx: number, cy: number, r: number, st: BallState, spin: number, bounce: Rgb, moving = 1) {
+  const w = r * 2 * TILE_PAD;
+  const t = gear.ball(w * dpr * 2, spin, bounce);
+  ctx.save();
+  ctx.imageSmoothingQuality = "high";
+  // real motion blur: the same ball a few milliseconds ago, faint
+  const sp = Math.hypot(st.vx, st.vy);
+  if (st.squash < 0.002 && sp > 900 && moving > 0) {
+    const f = clamp((sp - 900) / 1800, 0, 1) * moving;
+    for (let k = 4; k >= 1; k--) {
+      const dt = 0.0042 * k * (0.6 + f * 0.7);
+      ctx.globalAlpha = 0.2 * f * (1 - k / 5.5);
+      ctx.drawImage(t.canvas, t.sx, t.sy, t.size, t.size, cx - st.vx * dt - w / 2, cy - st.vy * dt - w / 2, w, w);
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.translate(cx, cy);
+  deform(ctx, st, moving);
+  ctx.drawImage(t.canvas, t.sx, t.sy, t.size, t.size, -w / 2, -w / 2, w, w);
+  ctx.restore();
+}
+
+export function drawBall(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BallState) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  deform(ctx, st);
 
   const g = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, -r * 0.1, -r * 0.1, r * 1.25);
   g.addColorStop(0, "#f7ffa6");
@@ -117,11 +152,11 @@ export function drawShadow(ctx: CanvasRenderingContext2D, x: number, floorY: num
   const far = clamp(h / 320, 0, 1);
   const a = 0.42 * Math.exp(-h / 240);
   if (a < 0.015) return;
-  const rx = r * (1.05 + 0.4 * far + squash * 0.35);
+  const rx = r * (0.92 + 0.6 * far + squash * 0.35);
   const ry = rx * 0.22;
   const soft = 0.35 + 0.5 * far;
   ctx.save();
-  ctx.translate(x, floorY + 1);
+  ctx.translate(x + h * 0.16, floorY + 1); // light comes from the upper left
   ctx.scale(1, ry / rx);
   const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
   g.addColorStop(0, `rgba(8,16,28,${a})`);
@@ -134,40 +169,39 @@ export function drawShadow(ctx: CanvasRenderingContext2D, x: number, floorY: num
   ctx.restore();
 }
 
-/** Dust ring and specks on a floor impact, or a spark burst on the paddle hit. */
-export function drawImpact(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, since: number, pow: number) {
-  const life = 0.42;
+/** Wide soft shadow the paddle drops on the floor below it. */
+export function drawPaddleShadow(ctx: CanvasRenderingContext2D, x: number, floorY: number, halfW: number, h: number) {
+  const a = 0.3 * Math.exp(-h / 150);
+  if (a < 0.02) return;
+  ctx.save();
+  ctx.translate(x + h * 0.16, floorY);
+  ctx.scale(1, 0.13);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, halfW);
+  g.addColorStop(0, `rgba(2,8,18,${a})`);
+  g.addColorStop(0.55, `rgba(2,8,18,${a * 0.55})`);
+  g.addColorStop(1, "rgba(2,8,18,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(-halfW, -halfW, halfW * 2, halfW * 2);
+  ctx.restore();
+}
+
+/** Dust ring and specks on a floor impact. `ink` is an rgb triple that reads on the surface. */
+export function drawImpact(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, since: number, pow: number, ink: string) {
+  const life = 0.3;
   if (since > life) return;
   const u = since / life;
   const e = 1 - Math.pow(1 - u, 3);
-  if (pow < 0) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.strokeStyle = `rgba(255,255,255,${0.9 * (1 - u)})`;
-    ctx.lineWidth = 2;
-    ctx.lineCap = "round";
-    for (let i = 0; i < 7; i++) {
-      const a = -1.2 + (i / 6) * 2.4 - 0.2;
-      const r0 = r * (1.2 + e * 1.2);
-      const r1 = r0 + r * (0.8 - u * 0.6);
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
-      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
-      ctx.stroke();
-    }
-    ctx.restore();
-    return;
-  }
-  const rx = r * (0.9 + 2.9 * e * (0.5 + pow * 0.5));
+  if (pow < 0) return; // off the paddle: the squash and the recoil say it
+  const rx = r * (0.9 + 1.5 * e * (0.5 + pow * 0.5));
   const ry = rx * 0.2;
   ctx.save();
   ctx.translate(x, y);
-  ctx.lineWidth = 2.2 * (1 - u) + 0.6;
-  ctx.strokeStyle = `rgba(220,243,74,${0.85 * (1 - u) * (0.4 + pow)})`;
+  ctx.lineWidth = 1.8 * (1 - u) + 0.5;
+  ctx.strokeStyle = `rgba(${ink},${0.6 * (1 - u) * (0.4 + pow)})`;
   ctx.beginPath();
   ctx.ellipse(0, 0, rx, ry, 0, 0, TAU);
   ctx.stroke();
-  ctx.fillStyle = `rgba(244,242,234,${0.7 * (1 - u)})`;
+  ctx.fillStyle = `rgba(${ink},${0.6 * (1 - u)})`;
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * TAU + 0.4;
     const dx = Math.cos(a) * r * (0.8 + 2.4 * e);
@@ -179,25 +213,6 @@ export function drawImpact(ctx: CanvasRenderingContext2D, x: number, y: number, 
   ctx.restore();
 }
 
-export function drawTrail(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, vx: number, vy: number) {
-  const sp = Math.hypot(vx, vy);
-  if (sp < 700) return;
-  const f = clamp((sp - 700) / 1500, 0, 1);
-  ctx.save();
-  ctx.lineCap = "round";
-  for (let k = 3; k >= 1; k--) {
-    const dt = 0.011 * k * (0.6 + f * 0.6);
-    ctx.strokeStyle = `rgba(220,243,74,${0.2 * f * (1 - (k - 1) / 3.2)})`;
-    ctx.lineWidth = r * (1.85 - k * 0.25);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx - vx * dt, cy - vy * dt);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** Side-profile paddle: grip + court-blue head. Local +x runs away from the pivot, +y is the striking face. */
 function facePath(ctx: CanvasRenderingContext2D) {
   ctx.beginPath();
   ctx.moveTo(-0.72, -2.9);
@@ -220,10 +235,10 @@ function handlePath(ctx: CanvasRenderingContext2D) {
   ctx.closePath();
 }
 
-function paddleBody(ctx: CanvasRenderingContext2D, yaw: number) {
+function paddleBody(ctx: CanvasRenderingContext2D, phi: number) {
   const DPR = ctx.canvas.clientWidth ? ctx.canvas.width / ctx.canvas.clientWidth : 1;
-  const cyw = Math.max(0.12, Math.cos(yaw));
-  const side = Math.sin(yaw);
+  const cyw = Math.max(0.12, Math.sin(phi)); // the face narrows as it turns edge-on
+  const side = -Math.cos(phi);
   const depth = 0.62; // paddle core thickness, inches
   ctx.save();
   // soft drop shadow (fixed light direction, device-space offsets)
@@ -345,27 +360,13 @@ function paddleBody(ctx: CanvasRenderingContext2D, yaw: number) {
   ctx.restore();
 }
 
-/**
- * Pickleball paddle, face-on: shield face with edge guard and swoosh, short wrapped handle.
- * Drawn in inches (face 7.5 x 11.6 in, ~16.5 in long) and fitted onto the swing geometry from
- * ball-path: the grip end sits on the pivot and the face centre lands where the ball is struck.
- */
-export function drawPaddle(ctx: CanvasRenderingContext2D, px: number, py: number, angle: number, geom: PaddleGeom) {
-  const BUTT_Y = 2.25; // butt cap, inches (paddle drawn upright, face toward -y)
-  const FACE_CENTRE_Y = -8.7;
-  const strike = geom.handle + geom.head / 2; // pivot -> where the ball is struck
-  // The face is far wider than the old side-on blade: shrink it on narrow screens, keeping the
-  // face centre on the strike point so the ball's path is unchanged.
-  const vw = ctx.canvas.clientWidth || 1440;
-  const k = clamp((vw - 200) / 700, 0.62, 1);
-  const inch = (strike / (BUTT_Y - FACE_CENTRE_Y)) * k;
+/** Flat paddle, posed like the 3D one: grip pivot at (px, py), `inch` page px per real inch. */
+export function drawPaddle(ctx: CanvasRenderingContext2D, px: number, py: number, pose: PaddlePose, inch: number) {
   ctx.save();
   ctx.translate(px, py);
-  ctx.rotate(angle + Math.PI / 2); // swing axis (+x) becomes the paddle's long axis (-y)
-  ctx.translate(0, -strike * (1 - k));
-  ctx.scale(inch, inch);
-  ctx.translate(0, -BUTT_Y);
-  paddleBody(ctx, 0);
+  ctx.rotate(pose.theta + Math.PI / 2); // the art is drawn upright
+  ctx.scale(inch, inch * Math.cos(pose.lean));
+  ctx.translate(0, -2.25); // butt cap onto the pivot
+  paddleBody(ctx, pose.phi);
   ctx.restore();
 }
-

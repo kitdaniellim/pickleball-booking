@@ -12,6 +12,8 @@
  * contact squash occupies a few pixels of scroll.
  */
 
+import { BALL_IN, LENGTH_IN, ballOnFace, type PaddlePose } from "./pose";
+
 export interface Anchor {
   /** page-space left/right bounds the ball may land within */
   x0: number;
@@ -51,29 +53,33 @@ export interface BallState {
   impY: number;
   /** 0..1 strength of the last impact */
   impPow: number;
-  /** paddle swing angle, radians (0 = pointing right, clockwise positive) */
-  paddle: number;
+  /** toward the viewer, inches: only matters for the shadow the ball drops on the paddle */
+  z: number;
+  /** paddle swing */
+  paddle: PaddlePose;
   /** camera offset the ball was simulated with, page px */
   scroll: number;
   /** 0..1 */
   p: number;
 }
 
-export interface PaddleGeom {
-  /** px per unit of ball radius scale */
-  scale: number;
-  handle: number;
-  head: number;
-  thick: number;
-}
-
 export interface BallPath {
   radius: number;
   scrollMax: number;
-  paddle: { x: number; y: number; geom: PaddleGeom };
+  /** grip pivot in page space, and page px per real inch */
+  paddle: { x: number; y: number; inch: number };
+  /** page Y of the surface under the paddle */
+  paddleFloor: number;
+  /** ball in the hand: where it rests on the paddle before the serve */
+  start: { x: number; y: number };
   /** table duration in seconds */
   duration: number;
   sample(p: number, out: BallState): BallState;
+  /** simulated time at progress p, and the state at a given time */
+  timeOf(p: number): number;
+  sampleAt(t: number, out: BallState): BallState;
+  /** when the ball first touches the final button. From here on it can run on its own clock. */
+  tLand: number;
   /** debug: min/max of the ball's on-screen centre Y (px) over the whole path */
   screenRange: { min: number; max: number };
   /** debug: first/last bounce counts */
@@ -92,6 +98,15 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const easeOut = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
 const easeIn = (t: number) => Math.pow(clamp(t, 0, 1), 2.2);
+const easeInOut = (t: number) => {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+};
+const mixPose = (a: PaddlePose, b: PaddlePose, t: number): PaddlePose => ({
+  theta: lerp(a.theta, b.theta, t),
+  phi: lerp(a.phi, b.phi, t),
+  lean: lerp(a.lean, b.lean, t),
+});
 
 interface Part {
   t0: number;
@@ -109,15 +124,15 @@ interface RawState {
   nx: number;
   ny: number;
   floorY: number;
+  z: number;
 }
 
 export function buildBallPath(input: PathInput): BallPath {
   const { vw, vh } = input;
-  const r = clamp(vw * 0.04, 14, 21);
+  const r = vw < 640 ? clamp(vw * 0.046, 14.5, 20) : clamp(vw * 0.0175, 18, 26);
   const g = G_FACTOR * vh;
   const scrollMax = Math.max(1, input.docH - vh);
-  const sc = r / 15; // paddle scale
-  const geom: PaddleGeom = { scale: sc, handle: 54 * sc, head: 118 * sc, thick: 22 * sc };
+  const inch = r / BALL_IN; // ball and paddle share one real-world scale
 
   // --- closed-form vertical flight with linear drag (y down, v0 negative = up) ---
   const gk = g / K_Y;
@@ -143,8 +158,8 @@ export function buildBallPath(input: PathInput): BallPath {
 
   // ---------- floors ----------
   const hit = { x: 0, y: 0 };
-  const Lc = geom.handle + geom.head / 2;
-  const pivot = { x: Math.max(input.paddle.x, Lc + 56), y: input.paddle.y };
+  // at rest the paddle points left: keep its tip on screen
+  const pivot = { x: Math.max(input.paddle.x, LENGTH_IN * inch + 14), y: input.paddle.y };
 
   let anchors = input.anchors
     .filter((a) => a.y > pivot.y + 40 && a.y < input.rest.y - vh * 0.22)
@@ -173,30 +188,40 @@ export function buildBallPath(input: PathInput): BallPath {
   const T0 = clamp(0.62 + (firstFloor - pivot.y) / vh * 0.5, 0.55, 1.05); // serve flight time
 
   // fixed point: paddle angle depends on launch direction, launch on hit point
+  const PHI_HIT = 0.42;
   let thetaHit = -1.2;
   let nrm = { x: Math.cos(thetaHit + Math.PI / 2), y: Math.sin(thetaHit + Math.PI / 2) };
   const launch = { vx: 300, vy: -200 };
-  const gap = (sc * geom.thick) / 2 + r * 0.98;
+  let zHit = 0;
   for (let it = 0; it < 6; it++) {
     nrm = { x: -Math.sin(thetaHit), y: Math.cos(thetaHit) };
-    hit.x = pivot.x + Lc * Math.cos(thetaHit) + nrm.x * gap;
-    hit.y = pivot.y + Lc * Math.sin(thetaHit) + nrm.y * gap;
+    const c = ballOnFace({ theta: thetaHit, phi: PHI_HIT, lean: 0 });
+    hit.x = pivot.x + c[0] * inch;
+    hit.y = pivot.y + c[1] * inch;
+    zHit = c[2];
     launch.vx = vxFor(xFirst - hit.x, T0);
     launch.vy = v0ForT(hit.y, firstFloor, T0);
     const phi = Math.atan2(launch.vy, launch.vx);
     thetaHit = clamp(phi - Math.PI / 2, -1.9, -0.25);
   }
-  const thetaBack = thetaHit - 1.05;
-  const thetaRest = thetaBack + 0.12;
-  const thetaFollow = thetaHit + 1.15;
-  const paddleAt = (t: number) => {
-    if (t < Tt - 0.26) return lerp(thetaRest, thetaBack, easeOut(t / 0.3));
-    if (t < Tt) return lerp(thetaBack, thetaHit, easeIn((t - (Tt - 0.26)) / 0.26));
-    return lerp(thetaHit, thetaFollow, easeOut((t - Tt) / 0.4));
+
+  // Swing: held out like a tray with the ball on it, a small pop, wind back, through the ball, and over.
+  const pRest: PaddlePose = { theta: -Math.PI + 0.1, phi: 0.78, lean: 0.2 };
+  const pPop: PaddlePose = { theta: -Math.PI + 0.26, phi: 0.74, lean: 0.12 };
+  const pBack: PaddlePose = { theta: Math.max(thetaHit - 1.5, -Math.PI - 0.32), phi: 0.6, lean: -0.16 };
+  const pHitPose: PaddlePose = { theta: thetaHit, phi: PHI_HIT, lean: 0 };
+  const pFollow: PaddlePose = { theta: thetaHit + 1.05, phi: 1.0, lean: 0.24 };
+  const paddleAt = (t: number): PaddlePose => {
+    if (t < 0.09) return mixPose(pRest, pPop, easeOut(t / 0.09));
+    if (t < 0.28) return mixPose(pPop, pBack, easeInOut((t - 0.09) / 0.19));
+    if (t < Tt) return mixPose(pBack, pHitPose, easeIn((t - 0.28) / (Tt - 0.28)));
+    // the ball takes the speed: the paddle drops to a slow follow-through and never catches it
+    return mixPose(pHitPose, pFollow, 1 - Math.exp(-Math.max(0, t - Tt - 0.03) / 0.42));
   };
 
-  // toss: starts below the hit point, rises, falls back onto it exactly at Tt
-  const tossStart = { x: hit.x - 26 * sc, y: hit.y + 70 * sc };
+  // toss: leaves the face it was resting on, rises, falls back onto the hit point exactly at Tt
+  const c0 = ballOnFace(pRest);
+  const tossStart = { x: pivot.x + c0[0] * inch, y: pivot.y + c0[1] * inch };
   const tossV0 = v0ForT(tossStart.y, hit.y, Tt);
   const tossVx = vxFor(hit.x - tossStart.x, Tt);
   parts.push({
@@ -208,6 +233,7 @@ export function buildBallPath(input: PathInput): BallPath {
       vx: tossVx * Math.exp(-K_X * t),
       vy: vAt(tossV0, t),
       omega: 1.5,
+      z: lerp(c0[2], zHit, t / Tt),
       floorY: anchors[0].y,
     }),
   });
@@ -227,6 +253,7 @@ export function buildBallPath(input: PathInput): BallPath {
         vx: 0,
         vy: 0,
         omega: 4 + u * 10,
+        z: zHit,
         squash: s / 0.3,
         nx: nrm.x,
         ny: nrm.y,
@@ -265,6 +292,7 @@ export function buildBallPath(input: PathInput): BallPath {
   let cur: Flight = { x0: hit.x, y0: hit.y, vx: launch.vx, vy: launch.vy, T: T0 };
   let sPrev = pHit * scrollMax;
   let landingIndex = 0;
+  let tLand = 0;
 
   /** surf = floor surface Y (page). Ball centre rests at surf - r. */
   const landOn = (surf: number, xLand: number, flight: Flight, yl: number, final = false) => {
@@ -340,6 +368,7 @@ export function buildBallPath(input: PathInput): BallPath {
     const sRest = clamp(scrollMax - dS, sPrev + vh * 0.05, scrollMax - 1);
     const res = landOn(restSurf, xLand, cur, 0, true);
     keys[keys.length - 1] = [tl, sRest];
+    tLand = tl;
     sPrev = sRest;
 
     const hops: Array<{ T: number; vUp: number; vIn: number }> = [];
@@ -413,7 +442,10 @@ export function buildBallPath(input: PathInput): BallPath {
     impX: new Float32Array(N),
     impY: new Float32Array(N),
     impPow: new Float32Array(N),
-    paddle: new Float32Array(N),
+    z: new Float32Array(N),
+    theta: new Float32Array(N),
+    phi: new Float32Array(N),
+    lean: new Float32Array(N),
     scroll: new Float32Array(N),
   };
 
@@ -430,7 +462,7 @@ export function buildBallPath(input: PathInput): BallPath {
   let ang = 0;
   let minSY = Infinity;
   let maxSY = -Infinity;
-  let last: RawState = { x: hit.x, y: hit.y, vx: 0, vy: 0, omega: 0, squash: 0, nx: 0, ny: -1, floorY: anchors[0].y };
+  let last: RawState = { x: hit.x, y: hit.y, vx: 0, vy: 0, omega: 0, squash: 0, nx: 0, ny: -1, floorY: anchors[0].y, z: 0 };
   let prevP = 0;
   for (let n = 0; n < N; n++) {
     const tt = Math.min(n * DT, tEnd);
@@ -458,7 +490,11 @@ export function buildBallPath(input: PathInput): BallPath {
     F.impX[n] = b.x;
     F.impY[n] = b.y;
     F.impPow[n] = bi < 0 ? 0 : b.pow;
-    F.paddle[n] = paddleAt(tt);
+    F.z[n] = raw.z;
+    const pose = paddleAt(tt);
+    F.theta[n] = pose.theta;
+    F.phi[n] = pose.phi;
+    F.lean[n] = pose.lean;
     F.scroll[n] = S;
     const sy = raw.y - S;
     if (tt > Tt) {
@@ -468,7 +504,8 @@ export function buildBallPath(input: PathInput): BallPath {
   }
   F.p[N - 1] = 1;
 
-  const sample = (p: number, out: BallState): BallState => {
+  /** fractional table index at progress p */
+  const indexOf = (p: number) => {
     const pc = clamp(p, 0, 1);
     let lo = 0;
     let hi = N - 1;
@@ -480,7 +517,12 @@ export function buildBallPath(input: PathInput): BallPath {
     const i = lo;
     const j = Math.min(N - 1, i + 1);
     const span = F.p[j] - F.p[i];
-    const f = span > 1e-9 ? clamp((pc - F.p[i]) / span, 0, 1) : 0;
+    return i + (span > 1e-9 ? clamp((pc - F.p[i]) / span, 0, 1) : 0);
+  };
+  const read = (at: number, out: BallState): BallState => {
+    const i = Math.min(N - 1, Math.max(0, Math.floor(at)));
+    const j = Math.min(N - 1, i + 1);
+    const f = at - i;
     const L = (a: Float32Array) => lerp(a[i], a[j], f);
     out.x = L(F.x);
     out.y = L(F.y);
@@ -495,23 +537,32 @@ export function buildBallPath(input: PathInput): BallPath {
     out.impX = F.impX[i];
     out.impY = F.impY[i];
     out.impPow = F.impPow[i];
-    out.paddle = L(F.paddle);
+    out.z = L(F.z);
+    out.paddle.theta = L(F.theta);
+    out.paddle.phi = L(F.phi);
+    out.paddle.lean = L(F.lean);
     out.scroll = L(F.scroll);
-    out.p = pc;
+    out.p = L(F.p);
     return out;
   };
+  const sample = (p: number, out: BallState) => read(indexOf(p), out);
 
   return {
     radius: r,
     scrollMax,
-    paddle: { x: pivot.x, y: pivot.y, geom },
+    paddle: { x: pivot.x, y: pivot.y, inch },
+    paddleFloor: anchors[0].y,
+    start: tossStart,
     duration: tEnd,
     sample,
+    timeOf: (p) => indexOf(p) * DT,
+    sampleAt: (t, out) => read(clamp(t / DT, 0, N - 1), out),
+    tLand,
     screenRange: { min: minSY, max: maxSY },
     bounces: bounces.length,
   };
 }
 
 export const emptyState = (): BallState => ({
-  x: 0, y: 0, vx: 0, vy: 0, spin: 0, squash: 0, nx: 0, ny: -1, floorY: 0, since: 9, impX: 0, impY: 0, impPow: 0, paddle: 0, scroll: 0, p: 0,
+  x: 0, y: 0, vx: 0, vy: 0, spin: 0, squash: 0, nx: 0, ny: -1, floorY: 0, since: 9, impX: 0, impY: 0, impPow: 0, z: 0, paddle: { theta: 0, phi: 1, lean: 0 }, scroll: 0, p: 0,
 });
