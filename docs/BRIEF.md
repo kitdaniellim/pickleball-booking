@@ -11,7 +11,7 @@ three + @react-three/fiber v9 + @react-three/drei v10, lucide-react icons, date-
 
 ## Shared files (read, do not restructure; additive changes only and say so in your report)
 - `lib/types.ts` domain model · `lib/schedule.ts` pure slot/price helpers · `lib/store.ts` store + `useHydrated()` ·
-  `lib/brand.ts` name/currency/admin PIN · `components/ui/Button.tsx` (`Button`, `LinkButton`, `buttonClass`).
+  `lib/brand.ts` name/currency · `components/ui/Button.tsx` (`Button`, `LinkButton`, `buttonClass`).
 - Store is `skipHydration`; any component reading it must call `useHydrated()` and render a skeleton until true.
 
 ## Design language
@@ -19,17 +19,16 @@ three + @react-three/fiber v9 + @react-three/drei v10, lucide-react icons, date-
   CTAs, selection, focus), `optic-deep`, `paper`, `paper-2`, `line`, `muted`, `danger`, `ok`.
 - Type: `font-display` (Barlow Condensed, uppercase, tight tracking, big) for headings/numbers; `font-sans` (Barlow) body.
 - Vibrant, block-based, sporty but premium. Court geometry (lines, kitchen, net) is a recurring motif.
-- Rules from the owner: NO hover tooltips / `title` attributes, NO card sub-headers or grandiose marketing copy, NO redundant
+- Rules from the owner: NO instructions or helper sentences in the UI (show it by state), NO hover tooltips / `title` attributes, NO card sub-headers or grandiose marketing copy, NO redundant
   page title rows that repeat nav labels, NO emoji icons (lucide only). Copy is short, plain, human.
 - Mobile-first: 375px first, 44px touch targets, thumb-reachable primary actions (sticky bottom bar on mobile), no horizontal scroll.
 - Motion: purposeful, 150–300ms micro, 300–500ms transitions, transform/opacity only, honor `prefers-reduced-motion`.
 - Currency PHP via `formatPeso`. Times via `formatHour` / `formatRange`.
 
-## Routes and owners
-- `/` landing + scroll ball animation + PWA manifest/icons + site nav/footer → agent LANDING
-- `components/court/*` 3D court + `/court` full-screen preview → agent COURT
-- `/book`, `/my-bookings` → agent BOOKING
-- `/admin/*` → agent ADMIN
+## Routes
+- `/` hero, the court in 3D, the week board, hours and facts. The ball runs down all of it.
+- `/court` full-screen 3D court (views, night, rally, sizes)
+- `/book`, `/my-bookings` player side · `/admin/*` owner side, no login by decision
 
 ## Cross-agent contracts
 - `components/court/CourtPreview.tsx` (COURT owns) exports
